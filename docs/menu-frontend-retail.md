@@ -50,7 +50,9 @@ Pregame team switching verified up to the launch: in a CTF pregame Right on the 
 
 Joystick preset SOUTHPAW verified in play (right stick up moves forward).
 
-Not verified: third and fourth pad join (PCSX2 had no multitap bound), system link against a real server,
+Four-pad join verified with PCSX2's multitap enabled (`MultitapPort1 = true`; Pad1, Pad3, Pad4 and Pad5 are slots A-D): all four panels join and select, START GAME carries four tokens (`player-cfg=P42080a80020003800300038006000380`), and the guest logs `chain-profiles applied=4`, `local-players=4`. Finding, not fixed: in that four-player Blood Gulch match only three split-screen viewports drew; the fourth quadrant stayed black (about 10 FPS). It is a gameplay-side issue and was not checked against the pre-menu build.
+
+Not verified: system link against a real server,
 a saved gametype starting a match with the right rules, armour colour in play, the button preset.
 
 Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`), and the old map, game type, logo, button and multiplayer
