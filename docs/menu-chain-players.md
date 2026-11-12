@@ -64,3 +64,13 @@ and the guest keeps CE's default profiles.
 - Building the guest while `submodules/halo-ce-universal` is mid-merge: `tools/build_guest_from_ce_head.sh <map>` relinks from the
   submodule HEAD plus `patches/halo-ce-universal-chain-players.patch` through a private bind mount. The merged working tree
   itself links but halts about 11 seconds into a match (the upstream tag/bsp/script/text validators need a PS2 adaptation).
+
+## Merged-source guest, four pads (2026-11-12)
+
+Blood Gulch relinked from the merged halo-ce-universal tree (see `MCC_INACTIVE_STUBS` in `tools/hcu_ps2_link.py`):
+one pad boots to a rendered match with HUD at 30 FPS and `chain-profiles applied=1`; four pads log
+`chain-profiles applied=4` but draw only three of the four viewports, with no HUD, and the picture did not change
+between two screenshots 40 s apart (PCSX2 showed 12 FPS), so the four-player match is not working yet. The shipped
+guest (pre-merge) is no better in the same test: after `chain-load ... players=4` the console returns to the title
+menu with no halt line in the log. Pad keys in the PCSX2 harness for this test: Cross = K (pad 1), slash (pad 2),
+semicolon (pad 3), equal (pad 4).
