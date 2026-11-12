@@ -68,9 +68,17 @@ and the guest keeps CE's default profiles.
 ## Merged-source guest, four pads (2026-11-12)
 
 Blood Gulch relinked from the merged halo-ce-universal tree (see `MCC_INACTIVE_STUBS` in `tools/hcu_ps2_link.py`):
-one pad boots to a rendered match with HUD at 30 FPS and `chain-profiles applied=1`; four pads log
-`chain-profiles applied=4` but draw only three of the four viewports, with no HUD, and the picture did not change
-between two screenshots 40 s apart (PCSX2 showed 12 FPS), so the four-player match is not working yet. The shipped
-guest (pre-merge) is no better in the same test: after `chain-load ... players=4` the console returns to the title
-menu with no halt line in the log. Pad keys in the PCSX2 harness for this test: Cross = K (pad 1), slash (pad 2),
-semicolon (pad 3), equal (pad 4).
+one pad boots to a rendered match with HUD at 30 FPS and `chain-profiles applied=1`. Four pads log
+`chain-profiles applied=4`, `local-players=4` and `c3-first-view-active` for views 0-3, and the match runs (the weapon
+poses change between shots, about 12 FPS), but the fourth viewport is black from the start and no viewport shows a HUD.
+The texture cache thrashes (`[tex] defers: ... victim/run 101009`).
+
+The pre-merge shipped guest drew all four viewports in the earlier four-pad run (docs/menu-frontend-retail.md). One
+attempt on it today went back to the title menu after `chain-load ... players=4` with no halt line, which was not
+repeated or diagnosed, so it is not evidence either way. Both of my private builds (head+patch and merged) used the
+parent's current uncommitted `src/stream` files, which postdate the shipped ELF (Nov 11 16:53); the shipped ELF cannot be
+rebuilt for comparison, and the parent's HEAD `src/stream` does not compile on its own (`textured` undeclared in
+`hcu_render_objects.c`, a type error in `hcu_main.c`), so the cause (merge, the parent's in-progress render work, or
+cache budget for four views) is not isolated.
+
+Pad keys in the PCSX2 harness (multitap on): Cross = K (pad 1), slash (pad 2), semicolon (pad 3), equal (pad 4).
