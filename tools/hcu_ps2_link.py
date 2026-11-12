@@ -360,6 +360,35 @@ PORT_INACTIVE_STUBS = {
     "model_detail_geometry_index": (
         "short model_detail_geometry_index(struct model const *model, struct model_region_permutation const *permutation, short level, short rules) {"
         " (void)model; (void)rules; return permutation->geometry_indices[level]; }"),
+    # vehicle riding is off here: nothing rides, no deck frame, no support velocity. These are the "idle" paths of
+    # port/linux/game/vehicle_riding_bipeds.c; a no-op stub left the physics' velocity and the jump frame unset.
+    "biped_riding_prepare": (
+        "void biped_riding_prepare(long biped_index, struct biped_datum *biped, struct biped_definition *definition, struct biped_physics *physics, struct biped_riding_tick *tick) {"
+        " (void)biped_index; (void)definition;"
+        " tick->riding_step_valid = FALSE; tick->riding_exception = FALSE; tick->riding_cabin_settled = FALSE; tick->riding_idle = TRUE;"
+        " physics->riding_applies = FALSE; physics->riding_object_index = NONE; physics->tracked_object_index = NONE;"
+        " physics->tracked_deck_velocity = *global_zero_vector3d; physics->support_object_index = NONE; physics->support_node_index = NONE;"
+        " physics->support_velocity = *global_zero_vector3d; physics->cabin_object_index = NONE; physics->carrier_object_index = NONE;"
+        " physics->carrier_node_index = NONE; physics->riding_frame_velocity = *global_zero_vector3d;"
+        " physics->air_frame_velocity = *global_zero_vector3d; physics->velocity = biped->object.translational_velocity; }"),
+    "biped_riding_support": (
+        "void biped_riding_support(struct biped_physics *physics, struct collision_plane const *collision) {"
+        " (void)collision; physics->support_object_index = NONE; physics->support_node_index = NONE;"
+        " physics->support_velocity = *global_zero_vector3d; }"),
+    "biped_riding_relative_velocity": (
+        "void biped_riding_relative_velocity(long unit_index, real_vector3d *velocity) {"
+        " *velocity = object_get(unit_index)->object.translational_velocity; }"),
+    "biped_riding_falling_velocity": "real biped_riding_falling_velocity(struct biped_datum const *biped) { return biped->object.translational_velocity.k; }",
+    "biped_riding_claimed_support": (
+        "short biped_riding_claimed_support(struct biped_physics const *physics, struct collision_plane const *collisions, short collision_count, short best) {"
+        " (void)physics; (void)collisions; (void)collision_count; return best; }"),
+    "vehicle_riding_landing_velocity": (
+        "real vehicle_riding_landing_velocity(real_vector3d const *velocity, real_vector3d const *frame_velocity, real_vector3d const *support_velocity, real_vector3d const *normal) {"
+        " (void)frame_velocity; (void)support_velocity; return -(velocity->i*normal->i + velocity->j*normal->j + velocity->k*normal->k); }"),
+    "vehicle_riding_jump_frame": (
+        "void vehicle_riding_jump_frame(struct vehicle_riding_state const *state, real_vector3d *jump_frame) {"
+        " (void)state; jump_frame->i = jump_frame->j = jump_frame->k = 0.f; }"),
+    "coop_spectate_unit": "long coop_spectate_unit(short local_player_index) { (void)local_player_index; return NONE; }",
     "halo_model_detail_scale": "float halo_model_detail_scale(int level) { (void)level; return 1.0f; }",
     "halo_stick_dead_range": "short halo_stick_dead_range(short stick) { (void)stick; return 9000; }",
     "overshield_effect_values": "real const *overshield_effect_values(long unit_index, real const *values, boolean arms) { (void)unit_index; (void)arms; return values; }",
@@ -418,6 +447,8 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         '#include "models/models.h"',
         '#include "models/model_definitions.h"',
         '#include "game/game_engine.h"',
+        '#include "units/bipeds.h"',
+        '#include "vehicle_riding_bipeds.h"',
         "#include <xtl.h>",
         "#include <xbdm.h>",
         "#include <string.h>",
@@ -689,7 +720,7 @@ def main() -> None:
     platform.write_text(generated)
     (OUT / "ps2_platform_missing.txt").write_text("\n".join(missing) + ("\n" if missing else ""))
     platform_obj = OUT / "ps2_platform.o"
-    run = subprocess.run([str(compiler), *flags, "-c", str(platform), "-o", str(platform_obj)],
+    run = subprocess.run([str(compiler), *flags, "-I" + str(HCU / "port/linux/game"), "-c", str(platform), "-o", str(platform_obj)],
                          cwd=ROOT, env=env, text=True, capture_output=True)
     (OUT / "ps2_platform.log").write_text(run.stdout + run.stderr)
     if run.returncode:
