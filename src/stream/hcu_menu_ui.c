@@ -313,6 +313,19 @@ int hcu_menu_ui_find_bitmap(const hcu_menu_ui *ui, const char *name)
 	return -1;
 }
 
+/* The retail Xbox button pictures (a, b, x, y, and the small a and b of the confirm dialogs) are replaced by the PS2 face
+ * buttons: A cross, B circle, X square, Y triangle (the same cells as the "%a-button" text tokens). */
+int hcu_menu_ui_pad_button(const hcu_menu_ui *ui, unsigned bitmap)
+{
+	static const char *const names[] = { "a_butn", "b_butn", "x_butn", "y_butn", "a_butn_sm", "b_butn_sm" };
+	static const signed char cells[] = { 0, 1, 2, 3, 0, 1 };
+	unsigned i;
+	if (!ui || bitmap >= ui->n_bitmaps) return -1;
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+		if (hcu_menu_ui_name_is(ui, ui->bitmaps[bitmap].name, names[i])) return cells[i];
+	return -1;
+}
+
 const hcu_fe_screen *hcu_menu_ui_screen(const hcu_menu_ui *ui, unsigned screen)
 {
 	unsigned i;
@@ -826,8 +839,8 @@ void hcu_menu_ui_draw_frame(const hcu_menu_ui *ui, const hcu_menu_ui_plan *plan,
 
 /* One PS2 button glyph (the retail text renderer substitutes its icon for the "%a-button" tokens), `cell` of the
  * 16x16 atlas, HCU_FE_BUTTON_ADVANCE wide on the canvas. */
-static void ui_draw_button(packet2_t *packet, const video_t *video, const hcu_menu_ui_vram *vram, unsigned cell,
-	int x, int y, unsigned a)
+static void ui_draw_button_sized(packet2_t *packet, const video_t *video, const hcu_menu_ui_vram *vram, unsigned cell,
+	int x, int y, int w, unsigned a)
 {
 	uint32_t base = video->tex_base + vram->button_page * UI_PAGE_WORDS;
 	packet2_add_u64(packet, GIF_TAG(6, 0, 0, 0, GIFX_FLG_PACKED, 1)); packet2_add_u64(packet, GIF_REGS_AD);
@@ -842,8 +855,14 @@ static void ui_draw_button(packet2_t *packet, const video_t *video, const hcu_me
 	packet2_add_u64(packet, GIF_TAG(2, 0, 1, GS_PRIM(GSX_PRIM_SPRITE, 0, 1, 0, 1, 0, 1, 0, 0), GIFX_FLG_PACKED, 3));
 	packet2_add_u64(packet, 0x531);
 	ui_tex_vertex(packet, UI_X16(x), UI_Y16(y), (int)cell * 16 * 16, 0, 128, 128, 128, a);
-	ui_tex_vertex(packet, UI_X16(x + HCU_FE_BUTTON_ADVANCE), UI_Y16(y + HCU_FE_BUTTON_ADVANCE * 2 / 3),
+	ui_tex_vertex(packet, UI_X16(x + w), UI_Y16(y + w * 2 / 3),
 		((int)cell * 16 + 15) * 16, 15 * 16, 128, 128, 128, a);
+}
+
+static void ui_draw_button(packet2_t *packet, const video_t *video, const hcu_menu_ui_vram *vram, unsigned cell,
+	int x, int y, unsigned a)
+{
+	ui_draw_button_sized(packet, video, vram, cell, x, y, HCU_FE_BUTTON_ADVANCE, a);
 }
 
 void hcu_menu_ui_draw_glyph(const hcu_menu_ui_vram *vram, packet2_t *packet, const video_t *video, unsigned cell, int x,
@@ -947,9 +966,21 @@ void hcu_menu_ui_draw_screen(const hcu_menu_ui *ui, const hcu_menu_ui_plan *plan
 		if (op->kind == HCU_FE_OP_SOLID) {
 			hcu_menu_ui_draw_rect(packet, video, x0, y0, x1, y1, o.has_color ? o.argb : op->argb);
 		} else if (op->kind == HCU_FE_OP_BITMAP) {
-			const hcu_fe_bitmap *bm = &ui->bitmaps[o.bitmap > 0 ? (unsigned)o.bitmap - 1u : op->a];
+			const unsigned bitmap_index = o.bitmap > 0 ? (unsigned)o.bitmap - 1u : op->a;
+			const hcu_fe_bitmap *bm = &ui->bitmaps[bitmap_index];
 			unsigned pick = op->b;
 			const hcu_fe_frame *first;
+			const int pad_cell = vram && vram->button_page ? hcu_menu_ui_pad_button(ui, bitmap_index) : -1;
+			if (pad_cell >= 0) {
+				/* an Xbox button picture: draw the PS2 button centred in its place (a little wider than the retail
+				 * picture, which has a transparent margin), at most the size of a glyph in text */
+				int w = (x1 - x0) + 3, gh;
+				if (w > HCU_FE_BUTTON_ADVANCE) w = HCU_FE_BUTTON_ADVANCE;
+				gh = w * 2 / 3;
+				ui_draw_button_sized(packet, video, vram, (unsigned)pad_cell, x0 + ((x1 - x0) - w) / 2,
+					y0 + ((y1 - y0) - gh) / 2, w, 0x80);
+				continue;
+			}
 			if (!bm->frame_count) continue;
 			if (o.frame >= 0) pick = (unsigned)o.frame;
 			else if ((op->flags & HCU_FE_OPF_FOCUS_FRAME) && focused && bm->frame_count > 1u) pick = 1u;

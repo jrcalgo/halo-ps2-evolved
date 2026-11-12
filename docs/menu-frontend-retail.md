@@ -60,3 +60,21 @@ Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`), and the
 galaxy, HD palettes, then the sky mesh, camera path and ring mesh (`tools/build_hcu_menu_assets.py`, `menu_load_textures`). Verified by
 booting the rebuilt ISO: title, ring, planet, sky and the multiplayer screens render unchanged. An existing cached `menu_textures.bin`
 has the old layout: rebuild it with `build_hcu_opl_iso.py --refresh-menu-assets`.
+
+## PS2 wording and button glyphs (2026-11-12)
+
+These are the only deliberate differences from the retail `ui.map` screens.
+
+- **Button glyphs.** The retail A/B/X/Y pictures (`a_butn`, `b_butn`, `x_butn`, `y_butn`, and the `_sm` confirm-dialog
+  pair) are replaced at draw time by the PS2 pad atlas cells: A = cross, B = circle, X = square, Y = triangle
+  (`hcu_menu_ui_pad_button` in `src/stream/hcu_menu_ui.c`). The glyph is drawn in the retail picture's box.
+- **Online.** `STRING_OVERRIDES` in `tools/hcu_frontend_layout.py` renames the type list row "SYSTEM LINK PLAY" to
+  "ONLINE" and rewords its description to "Connect to online servers / with splitscreen up to / four players".
+- **Match Browser.** The server list title is a retail picture (`header_found_games`). `render_header` draws
+  "MATCH BROWSER" again with the retail `large_ui` font, scaled to the retail cap height and stretched so that
+  "SYSTEM LINK GAMES" comes out as wide as the retail letters, in the retail blue with a soft navy shadow. The letters
+  are a little heavier than the retail ones because the retail title uses a different face.
+
+Verified by screenshot in PCSX2: type screen (ONLINE row and description), server list ("MATCH BROWSER", with
+"THE DIRECTORY CLOSED THE LINK" because no directory server is reachable), split-screen join, profile picker
+(triangle CREATE NEW, square DELETE, circle BACK, cross SELECT).

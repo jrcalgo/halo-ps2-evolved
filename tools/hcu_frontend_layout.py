@@ -320,6 +320,100 @@ def gradient_keys(column: np.ndarray) -> list[tuple[int, tuple]]:
     return keys
 
 
+# PS2 wording over the retail text. The Xbox "System Link" screens are the PS2's online play, so the type list row, its
+# description and the server list's title say so. Strings are replaced wherever they occur in a ustr list; titles are
+# pictures in the retail data, so they are drawn again with the retail large font.
+STRING_OVERRIDES = {
+    "SYSTEM LINK PLAY": "ONLINE",
+    "Connect up to four Xbox video \r\ngame systems for a total of \r\nup to sixteen players.":
+        "Connect to online servers \r\nwith splitscreen up to \r\nfour players",
+}
+HEADER_OVERRIDES = {
+    SHELL + "main_menu\\multiplayer_type_select\\connected\\server_list\\header_found_games": "MATCH BROWSER",
+}
+HEADER_FONT = "ui\\large_ui"
+RETAIL_HEADER_WORDING = "SYSTEM LINK GAMES"
+
+
+def render_header(extractor: "Extractor", original: Image.Image, text: str) -> Image.Image:
+    """Draws `text` as a screen title picture the way the retail one is made: solid light blue letters with a soft dark
+    shadow behind them. The retail large font is scaled to the retail picture's cap height and its width is stretched
+    so that the picture's own wording ("SYSTEM LINK GAMES") comes out as wide as the retail letters are."""
+    font = extractor.ref.font(HEADER_FONT)
+    arr = np.asarray(original.convert("RGBA"))
+    alpha = arr[:, :, 3]
+    solid = alpha > 200
+    rows = np.nonzero(solid.any(axis=1))[0]
+    cols = np.nonzero(solid.any(axis=0))[0]
+    top, bottom, left, right = int(rows.min()), int(rows.max()), int(cols.min()), int(cols.max())
+    height, width = alpha.shape
+
+    def cover_of(code: int):
+        advance, gw, gh, ox, oy, offset = font["glyphs"][code]
+        return np.frombuffer(font["pixels"][offset:offset + gw * gh], dtype=np.uint8).reshape(gh, gw)
+
+    cap_rows = np.nonzero((cover_of(ord("H")) > 200).any(axis=1))[0]
+    yscale = (bottom - top + 1) / float(len(cap_rows))
+
+    def natural_width(string: str) -> float:
+        total = 0.0
+        for ch in string:
+            glyph = font["glyphs"].get(ord(ch))
+            if glyph is not None:
+                total += glyph[0]
+        return total
+
+    # retail width of the retail wording, minus the last glyph's side bearing, sets the horizontal stretch
+    xscale = (right - left + 1) / (natural_width(RETAIL_HEADER_WORDING) * yscale)
+
+    def draw(string: str) -> np.ndarray:
+        mask = np.zeros((height, width), dtype=np.float32)
+        pen = 0.0
+        baseline = bottom + 1
+        for ch in string:
+            glyph = font["glyphs"].get(ord(ch))
+            if glyph is None:
+                continue
+            advance, gw, gh, ox, oy, offset = glyph
+            if gw > 0 and gh > 0 and offset >= 0:
+                size = (max(1, round(gw * xscale * yscale)), max(1, round(gh * yscale)))
+                part = np.asarray(Image.fromarray(cover_of(ord(ch)), "L").resize(size, Image.LANCZOS),
+                                  dtype=np.float32)
+                x = left + int(round(pen - ox * xscale * yscale))
+                y = baseline - int(round(oy * yscale))
+                x0, y0 = max(x, 0), max(y, 0)
+                x1, y1 = min(x + size[0], width), min(y + size[1], height)
+                if x1 > x0 and y1 > y0:
+                    sub = mask[y0:y1, x0:x1]
+                    np.maximum(sub, part[y0 - y:y1 - y, x0 - x:x1 - x], out=sub)
+            pen += advance * xscale * yscale
+        return mask / 255.0
+
+    glyph = draw(text)
+    # the retail soft shadow: dark navy under and around the letters, at most 0.8 opaque
+    from PIL import ImageFilter
+    shadow = Image.fromarray((np.roll(glyph, 2, axis=0) * 255).astype(np.uint8), "L").filter(ImageFilter.GaussianBlur(2.5))
+    shadow = np.clip(np.asarray(shadow, dtype=np.float32) / 255.0 * 1.6, 0.0, 0.8)
+    out_alpha = glyph + shadow * (1.0 - glyph)
+    colour = np.zeros((height, width, 3), dtype=np.float32)
+    colour[:, :] = (41, 150, 255)
+    dark = np.array((0, 24, 49), dtype=np.float32)
+    weight = np.where(out_alpha > 0, glyph / np.maximum(out_alpha, 1e-6), 0.0)[:, :, None]
+    colour = colour * weight + dark * (1.0 - weight)
+    out = np.zeros((height, width, 4), dtype=np.uint8)
+    out[:, :, :3] = np.clip(colour, 0, 255).astype(np.uint8)
+    out[:, :, 3] = np.clip(out_alpha * 255.0, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGBA")
+
+
+def retail_images(extractor: "Extractor", path: str) -> list[Image.Image]:
+    """The bitmap's frames, with the PS2 title pictures drawn again (HEADER_OVERRIDES)."""
+    images = extractor.ref.bitmap(path)
+    if path in HEADER_OVERRIDES:
+        images = [render_header(extractor, images[0], HEADER_OVERRIDES[path])] + list(images[1:])
+    return images
+
+
 def plan_bitmap(path: str, images: list[Image.Image], region: tuple | None = None) -> BitmapPlan:
     frames = []
     for image in images:
@@ -487,7 +581,7 @@ def build_package(ui_map: Path, log=print) -> bytes:
             if op.kind == OP_BITMAP:
                 r = regions.setdefault(op.a, [0, 0])
                 r[0], r[1] = max(r[0], op.box[2] - op.box[0]), max(r[1], op.box[3] - op.box[1])
-    plans = {p: plan_bitmap(p, extractor.ref.bitmap(p), tuple(regions[p])) for p in paths}
+    plans = {p: plan_bitmap(p, retail_images(extractor, p), tuple(regions[p])) for p in paths}
     for plan in plans.values():
         assign_streaming(plan)
     for _name, _path, ops in screens:
@@ -520,7 +614,8 @@ def build_package(ui_map: Path, log=print) -> bytes:
                 fonts_used.append(op.font)
     fonts = [build_font(extractor, p) for p in fonts_used]
     # string lists: every ustr tag of ui.map (122 retail lists, all small), in tag-path order
-    all_lists = extractor.ref.dump.string_lists()
+    all_lists = {path: [STRING_OVERRIDES.get(text, text) for text in strings]
+                 for path, strings in extractor.ref.dump.string_lists().items()}
     list_paths = sorted(all_lists, key=str.lower)
     missing = {op.a for _n, _p, ops in screens for op in ops if op.kind == OP_TEXT and op.a and op.a not in all_lists}
     if missing:

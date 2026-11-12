@@ -112,6 +112,9 @@ int hcu_menu_ui_find_name(const hcu_menu_ui *ui, const char *name);
 int hcu_menu_ui_find_list(const hcu_menu_ui *ui, const char *name);
 int hcu_menu_ui_find_bitmap(const hcu_menu_ui *ui, const char *name);
 int hcu_menu_ui_name_is(const hcu_menu_ui *ui, unsigned name, const char *text);
+/* The PS2 face button cell (0 cross, 1 circle, 2 square, 3 triangle) standing for the retail Xbox button picture of this
+ * bitmap (a, b, x, y and the small a, b), or -1 for any other bitmap. */
+int hcu_menu_ui_pad_button(const hcu_menu_ui *ui, unsigned bitmap);
 
 const hcu_fe_screen *hcu_menu_ui_screen(const hcu_menu_ui *ui, unsigned screen);
 const hcu_fe_op *hcu_menu_ui_screen_ops(const hcu_menu_ui *ui, unsigned screen, unsigned *count);

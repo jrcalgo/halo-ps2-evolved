@@ -113,6 +113,25 @@ int main(int argc, char **argv)
 		if (hcu_menu_ui_button_token("%d-button x", 11u, &consumed) != -1) return fail(33, "bad token");
 		if (hcu_menu_ui_text_width(&ui, 0, "%a-button", 9u) != (unsigned)HCU_FE_BUTTON_ADVANCE) return fail(34, "token width");
 	}
+	/* the Xbox button pictures stand for the PS2 face buttons: A cross, B circle, X square, Y triangle */
+	{
+		static const struct { const char *name; int cell; } pads[] = {
+			{ "a_butn", 0 }, { "b_butn", 1 }, { "x_butn", 2 }, { "y_butn", 3 }, { "a_butn_sm", 0 }, { "b_butn_sm", 1 }
+		};
+		unsigned k, b2;
+		for (k = 0; k < sizeof(pads) / sizeof(pads[0]); ++k) {
+			int index = hcu_menu_ui_find_bitmap(&ui, pads[k].name);
+			if (index < 0) return fail(35, "button picture bitmap");
+			if (hcu_menu_ui_pad_button(&ui, (unsigned)index) != pads[k].cell) return fail(36, "pad button cell");
+		}
+		if (hcu_menu_ui_pad_button(&ui, ui.n_bitmaps) != -1) return fail(37, "pad button out of range");
+		for (b2 = 0; b2 < ui.n_bitmaps; ++b2) {
+			int is_pad = 0;
+			for (k = 0; k < sizeof(pads) / sizeof(pads[0]); ++k)
+				if (hcu_menu_ui_name_is(&ui, ui.bitmaps[b2].name, pads[k].name)) is_pad = 1;
+			if ((hcu_menu_ui_pad_button(&ui, b2) >= 0) != is_pad) return fail(38, "only the button pictures map to a pad button");
+		}
+	}
 	/* streamed mode: the same names, strings, fonts, screen sets and small frames, with only a small part of the file held */
 	{
 		hcu_menu_ui streamed;
