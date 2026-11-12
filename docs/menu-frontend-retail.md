@@ -44,7 +44,9 @@ Verified on PCSX2 by screenshot: every screen listed above, profile v3 -> v5 mig
 chain-load), saved gametype persistence, one-player START GAME with `player-cfg`, and in-play controls (see
 `docs/menu-chain-players.md`). All 13 map guests were relinked with the profile hand-off.
 
-Not verified: third and fourth pad join (only pad 1 was driven), pregame team switching, system link against a real server,
+Two-pad join (pads 1 and 2) verified: both panels join and select profiles, START GAME carries two `P` tokens (`player-cfg=P42000a8002000380`), the guest logs `chain-profiles applied=2`, and Blood Gulch runs in two-player split screen.
+
+Not verified: third and fourth pad join (PCSX2 had no multitap bound), pregame team switching, system link against a real server,
 a saved gametype starting a match with the right rules, armour colour in play.
 
 Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`). Still present: the old map and game type atlas blocks
