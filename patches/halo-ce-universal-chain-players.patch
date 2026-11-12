@@ -1,0 +1,304 @@
+diff --git a/source/main/main.c b/source/main/main.c
+index 3916ca9b..84a2717d 100644
+--- a/source/main/main.c
++++ b/source/main/main.c
+@@ -345,6 +345,7 @@ unsigned long long g_dbg_pub_cycles; /* fire-test marker counter: EE cycles in m
+ #include "game.h"
+ #include "game_engine.h"
+ #include "hcu_chain_variant.h"
++#include "hcu_chain_players.h"
+ #include "game/game_engine_playlist.h"
+ #if defined(HALO_PS2) && !defined(HALO_PS2_C2_PRODUCTION_RUNTIME_GUEST)
+ __attribute__((weak)) int hcu_ps2_menu_launch(char *scenario, unsigned capacity,
+@@ -3517,6 +3603,26 @@ unsigned hcu_chain_score __attribute__((used, retain)) = 0u;
+ short hcu_chain_players __attribute__((used, retain)) = 0;
+ unsigned char hcu_chain_rules[HCU_CHAIN_RULE_BYTES] __attribute__((used, retain));
+ int hcu_chain_rules_present __attribute__((used, retain)) = 0;
++/* port: per-player menu settings from the chain-load "P" token (hcu_chain_players.h),
++ * filled by src/stream/hcu_main.c. Count 0 leaves CE's default profiles. */
++hcu_chain_player_cfg hcu_chain_players_cfg[HCU_CHAIN_PLAYER_MAX] __attribute__((used, retain));
++unsigned hcu_chain_players_count __attribute__((used, retain)) = 0;
++
++/* port: game_engine_player_added reads the menu's colour and team for a local
++ * player through these (weak NONE defaults live in game/game_engine.c). */
++long hcu_chain_player_color(short local_player_index)
++{
++	if (local_player_index < 0 || (unsigned)local_player_index >= hcu_chain_players_count)
++		return NONE;
++	return hcu_chain_players_cfg[local_player_index].color;
++}
++
++long hcu_chain_player_team(short local_player_index)
++{
++	if (local_player_index < 0 || (unsigned)local_player_index >= hcu_chain_players_count)
++		return NONE;
++	return hcu_chain_players_cfg[local_player_index].team;
++}
+ 
+ /* C3:render begin */
+ #ifdef HALO_PS2_C3_FRAME_SNAPSHOT
+@@ -5714,6 +5820,38 @@ static boolean hcu_c2_successor_run(
+ #endif
+ 
+ #if defined(HALO_PS2_C2_PRODUCTION_RUNTIME_GUEST)
++/* port: apply the menu's per-player settings (the "P" token) as each local
++ * player's active profile: controls via set_local_player_controls_from_player_profile,
++ * colour for the game engine. Runs after game_initialize (player_ui_initialize
++ * wipes the profiles) and before the players are created. Local player i is
++ * pad i. No P token leaves CE's defaults. */
++static void hcu_apply_chain_profiles(unsigned players)
++{
++	unsigned i;
++
++	if (players > HCU_CHAIN_PLAYER_MAX)
++		players = HCU_CHAIN_PLAYER_MAX;
++	if (players > MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
++		players = MAXIMUM_NUMBER_OF_LOCAL_PLAYERS;
++	for (i = 0; i < players; ++i)
++	{
++		const hcu_chain_player_cfg *cfg = &hcu_chain_players_cfg[i];
++		struct player_profile profile;
++
++		csmemset(&profile, 0, sizeof(profile));
++		profile.primary_color_index = (short)cfg->color;
++		profile.controller_settings.button_preset = cfg->button_preset;
++		profile.controller_settings.joystick_preset = cfg->joystick_preset;
++		profile.controller_settings.look_sensitivity = cfg->look_sensitivity;
++		profile.controller_settings.invert_look = cfg->invert_look ? TRUE : FALSE;
++		profile.controller_settings.vibration_disabled = cfg->vibration_disabled ? TRUE : FALSE;
++		profile.controller_settings.flight_stick_aircraft_controls = cfg->invert_flight ? TRUE : FALSE;
++		profile.controller_settings.autocenter = cfg->auto_center ? TRUE : FALSE;
++		player_ui_set_active_player_profile((short)i, NONE, &profile);
++	}
++	printf("HALO_PS2_LOCAL chain-profiles applied=%u\n", players);
++}
++
+ /* port: apply the menu's V-rules after the builder. The resolved argv score
+  * stays authoritative. No V token keeps today's builder, including score. */
+ static void hcu_apply_chain_rules(struct game_variant *variant, long score)
+@@ -5965,6 +6103,8 @@ void main_loop(
+ 		(void)engine_name;
+ #ifdef HALO_PS2_C2_PRODUCTION_RUNTIME_GUEST
+ 		hcu_apply_chain_rules(&c3_variant, (long)hcu_chain_score);
++		if (hcu_chain_players_count > 0)
++			hcu_apply_chain_profiles(hcu_chain_players_count);
+ #else
+ 		game_set_game_variant(&c3_variant);
+ #endif
+diff --git a/source/game/game_engine.c b/source/game/game_engine.c
+index c1fe9291..12c54913 100644
+--- a/source/game/game_engine.c
++++ b/source/game/game_engine.c
+@@ -7555,6 +7807,20 @@ void game_engine_initialize_for_new_map(
+ 	return;
+ }
+ 
++/* port: the menu's per-player colour and team, by local player index (NONE when
++ * unset). main.c defines the real ones in the production guest. */
++__attribute__((weak)) long hcu_chain_player_color(short local_player_index)
++{
++	(void)local_player_index;
++	return NONE;
++}
++
++__attribute__((weak)) long hcu_chain_player_team(short local_player_index)
++{
++	(void)local_player_index;
++	return NONE;
++}
++
+ void game_engine_player_added(
+ 	long player_index)
+ {
+@@ -7596,6 +7862,21 @@ void game_engine_player_added(
+ 				(signed char)team_index;
+ 		}
+ 
++		/* port: the menu's colour (free-for-all) and team (team games) for a local player */
++		if (player_index != NONE && player->local_player_index != NONE)
++		{
++			long menu_color = hcu_chain_player_color(player->local_player_index);
++			long menu_team = hcu_chain_player_team(player->local_player_index);
++
++			if (menu_color != NONE)
++				player->network_player_data.primary_color_index = (short)menu_color;
++			if (menu_team != NONE && global_variant.universal_variant.teams)
++			{
++				player->network_player_data.team_index = (char)menu_team;
++				player->team_index = (signed char)menu_team;
++			}
++		}
++
+ 		if (player_index != NONE)
+ 		{
+ 			multiplayer_message(player_index, 0, NONE);
+diff --git a/source/game/hcu_chain_players.h b/source/game/hcu_chain_players.h
+new file mode 100644
+index 00000000..607b4f51
+--- /dev/null
++++ b/source/game/hcu_chain_players.h
+@@ -0,0 +1,164 @@
++/*
++ * Compact chain-load player settings. The menu writes one argv token, "P"
++ * followed by eight hex digits per local player (players compacted to local
++ * index 0..n-1), at most HCU_CHAIN_PLAYER_MAX players: 33 characters for four.
++ * A launch with no P token leaves the guest on CE's default profiles.
++ *
++ * Per-player bytes (the menu and the guest must share this layout):
++ *   b0 = color | team << 5 | invert_look << 6 | vibration_disabled << 7
++ *   b1 = button_preset | joystick_preset << 3 | invert_flight << 5 | auto_center << 6
++ *   b2 = look_sensitivity (1..10)
++ *   b3 = 0x80 (present marker)
++ *
++ * Header-only (like hcu_chain_variant.h) so the menu ELF, the guest ELF and the
++ * host test all compile the same code. No EE dependencies.
++ */
++#ifndef HCU_CHAIN_PLAYERS_H
++#define HCU_CHAIN_PLAYERS_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#define HCU_CHAIN_PLAYER_MAX 4
++#define HCU_CHAIN_PLAYER_COLOR_COUNT 18
++#define HCU_CHAIN_PLAYER_TOKEN_MAX (1 + HCU_CHAIN_PLAYER_MAX * 8)
++
++typedef struct hcu_chain_player_cfg {
++	uint8_t color;            /* 0..17 retail primary_color_index */
++	uint8_t team;             /* 0 red, 1 blue */
++	uint8_t button_preset;    /* 0..4 */
++	uint8_t joystick_preset;  /* 0..3 */
++	uint8_t look_sensitivity; /* 1..10, default 3 */
++	uint8_t invert_look;
++	uint8_t vibration_disabled;
++	uint8_t invert_flight;
++	uint8_t auto_center;
++	uint8_t valid;
++} hcu_chain_player_cfg;
++
++/* Implemented by src/stream/hcu_main_menu.c (EE menu image only). The array is
++ * compacted: entry i is local player i. src/stream/hcu_main.c carries a weak
++ * default that returns the session player count with default settings. */
++void hcu_main_menu_selected_players(hcu_chain_player_cfg out[HCU_CHAIN_PLAYER_MAX], unsigned *count);
++
++#if defined(__GNUC__)
++#define HCU_CHAIN_PLAYERS_UNUSED __attribute__((unused))
++#else
++#define HCU_CHAIN_PLAYERS_UNUSED
++#endif
++
++HCU_CHAIN_PLAYERS_UNUSED
++static void hcu_chain_player_cfg_default(hcu_chain_player_cfg *c)
++{
++	if (!c)
++		return;
++	c->color = 0;
++	c->team = 0;
++	c->button_preset = 0;
++	c->joystick_preset = 0;
++	c->look_sensitivity = 3;
++	c->invert_look = 0;
++	c->vibration_disabled = 0;
++	c->invert_flight = 0;
++	c->auto_center = 0;
++	c->valid = 1;
++}
++
++/* Writes "P" + 8 hex digits per player. Returns the string length, or 0 when
++ * the arguments are bad or the buffer is too small (out is then left empty). */
++HCU_CHAIN_PLAYERS_UNUSED
++static size_t hcu_chain_players_format(const hcu_chain_player_cfg cfg[], unsigned count,
++	char *out, size_t out_size)
++{
++	static const char hex[] = "0123456789abcdef";
++	size_t need;
++	unsigned i, k;
++
++	if (out && out_size)
++		out[0] = '\0';
++	if (!cfg || !out || count == 0 || count > HCU_CHAIN_PLAYER_MAX)
++		return 0;
++	need = 1u + (size_t)count * 8u + 1u;
++	if (out_size < need)
++		return 0;
++	out[0] = 'P';
++	for (i = 0; i < count; ++i) {
++		const hcu_chain_player_cfg *c = &cfg[i];
++		uint8_t b[4];
++		b[0] = (uint8_t)((c->color & 31u) | ((c->team & 1u) << 5) |
++			((c->invert_look & 1u) << 6) | ((c->vibration_disabled & 1u) << 7));
++		b[1] = (uint8_t)((c->button_preset & 7u) | ((c->joystick_preset & 3u) << 3) |
++			((c->invert_flight & 1u) << 5) | ((c->auto_center & 1u) << 6));
++		b[2] = c->look_sensitivity;
++		b[3] = 0x80u;
++		for (k = 0; k < 4; ++k) {
++			out[1 + i * 8 + k * 2] = hex[(b[k] >> 4) & 15];
++			out[2 + i * 8 + k * 2] = hex[b[k] & 15];
++		}
++	}
++	out[1 + count * 8] = '\0';
++	return 1u + (size_t)count * 8u;
++}
++
++HCU_CHAIN_PLAYERS_UNUSED
++static int hcu_chain_players_nibble(char c)
++{
++	if (c >= '0' && c <= '9')
++		return c - '0';
++	if (c >= 'a' && c <= 'f')
++		return c - 'a' + 10;
++	if (c >= 'A' && c <= 'F')
++		return c - 'A' + 10;
++	return -1;
++}
++
++/* Returns the player count (1..HCU_CHAIN_PLAYER_MAX), or 0 when the token is
++ * null, does not start with 'P', has a bad length or a non-hex digit, or a
++ * player lacks the 0x80 marker. cfg is untouched on failure. Out-of-range
++ * values are clamped to valid ones. */
++HCU_CHAIN_PLAYERS_UNUSED
++static unsigned hcu_chain_players_parse(const char *token, hcu_chain_player_cfg cfg[HCU_CHAIN_PLAYER_MAX])
++{
++	hcu_chain_player_cfg tmp[HCU_CHAIN_PLAYER_MAX];
++	size_t len = 0;
++	unsigned count, i, k;
++
++	if (!token || !cfg || token[0] != 'P')
++		return 0;
++	while (token[len] && len <= HCU_CHAIN_PLAYER_TOKEN_MAX)
++		++len;
++	if (len < 9 || len > HCU_CHAIN_PLAYER_TOKEN_MAX || ((len - 1) % 8) != 0)
++		return 0;
++	count = (unsigned)((len - 1) / 8);
++	for (i = 0; i < count; ++i) {
++		uint8_t b[4];
++		for (k = 0; k < 4; ++k) {
++			int hi = hcu_chain_players_nibble(token[1 + i * 8 + k * 2]);
++			int lo = hcu_chain_players_nibble(token[2 + i * 8 + k * 2]);
++			if (hi < 0 || lo < 0)
++				return 0;
++			b[k] = (uint8_t)((hi << 4) | lo);
++		}
++		if (b[3] != 0x80u)
++			return 0;
++		hcu_chain_player_cfg_default(&tmp[i]);
++		tmp[i].color = b[0] & 31u;
++		if (tmp[i].color >= HCU_CHAIN_PLAYER_COLOR_COUNT)
++			tmp[i].color = 0;
++		tmp[i].team = (b[0] >> 5) & 1u;
++		tmp[i].invert_look = (b[0] >> 6) & 1u;
++		tmp[i].vibration_disabled = (b[0] >> 7) & 1u;
++		tmp[i].button_preset = b[1] & 7u;
++		if (tmp[i].button_preset > 4)
++			tmp[i].button_preset = 4;
++		tmp[i].joystick_preset = (b[1] >> 3) & 3u;
++		tmp[i].invert_flight = (b[1] >> 5) & 1u;
++		tmp[i].auto_center = (b[1] >> 6) & 1u;
++		tmp[i].look_sensitivity = (b[2] == 0 || b[2] > 10) ? 3 : b[2];
++	}
++	for (i = 0; i < count; ++i)
++		cfg[i] = tmp[i];
++	return count;
++}
++
++#endif
