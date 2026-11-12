@@ -289,6 +289,9 @@ def loading_assets_current(package: Path) -> bool:
 
 def refresh_menu_package(package: Path, command, retail_iso: Path | None, force: bool, parser) -> None:
     """Pull a menu package from the retail disc once; later builds reuse the cached file."""
+    if package.is_file() and not force and package.name == "menu_textures.bin" and b"HMUI" in package.read_bytes():
+        print(f"menu package stale (old atlas layout): {package.name}")
+        force = True
     if package.is_file() and not force and (package.name != "load.rgb" or loading_assets_current(package)):
         print(f"menu package cached: {package.name}")
         return
