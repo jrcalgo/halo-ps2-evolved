@@ -335,6 +335,38 @@ def name_params(params: str) -> str:
     return ", ".join(named) or "void"
 
 
+# Bodies for the desktop port's non-MCC hooks (port/linux/game/*.c) that the merged CE sources call unconditionally and the
+# PS2 closure does not compile. A generated zero-returning stub is wrong for each of these: objects_update_passes is the
+# object update loop itself (a no-op froze every object, the player included), the others are pass-throughs or defaults.
+PORT_INACTIVE_STUBS = {
+    # the object update's main loop; no biped rides a vehicle here, so nothing defers (port/linux/game/vehicle_riding_bipeds.c)
+    "objects_update_passes": (
+        "void objects_update_passes(boolean dont_update_object, boolean (*deferred)(long object_index), boolean (*update)(long object_index)) {"
+        " struct object_header_datum *object_header = (struct object_header_datum *)object_header_data->data; short i;"
+        " (void)deferred;"
+        " for (i = 0; i < object_header_data->count; ++object_header) {"
+        " if (object_header->identifier) {"
+        " if (TEST_FLAG(object_header->flags, _object_header_active_bit) && !TEST_FLAG(object_header->flags, _object_header_being_created_bit)) {"
+        " long object_index = DATUM_INDEX_NEW(i, object_header->identifier);"
+        " if (!dont_update_object || (TEST_FLAG(_object_mask_unit, object_header->type) && unit_get(object_index)->unit.player_index != NONE))"
+        " update(object_index); } }"
+        " ++i; } }"),
+    "object_update_deferred": "boolean object_update_deferred(long object_index) { (void)object_index; return FALSE; }",
+    # the game's own engine, whatever the OpenCE mode layer would have said (a NULL engine is no game rules at all)
+    "game_modes_engine": "struct game_engine *game_modes_engine(struct game_engine *engine) { return engine; }",
+    "infection_allow_weapon_drop": "boolean infection_allow_weapon_drop(long unit_index, long weapon_index) { (void)unit_index; (void)weapon_index; return TRUE; }",
+    "infection_melee_multiplier": "real infection_melee_multiplier(long unit_index) { (void)unit_index; return 1.0f; }",
+    # stock: the model's own geometry for the level, as the pre-merge models.c read it
+    "model_detail_geometry_index": (
+        "short model_detail_geometry_index(struct model const *model, struct model_region_permutation const *permutation, short level, short rules) {"
+        " (void)model; (void)rules; return permutation->geometry_indices[level]; }"),
+    "halo_model_detail_scale": "float halo_model_detail_scale(int level) { (void)level; return 1.0f; }",
+    "halo_stick_dead_range": "short halo_stick_dead_range(short stick) { (void)stick; return 9000; }",
+    "overshield_effect_values": "real const *overshield_effect_values(long unit_index, real const *values, boolean arms) { (void)unit_index; (void)arms; return values; }",
+    "shield_color_colors": "real_rgb_color const *shield_color_colors(long unit_index, real_rgb_color const *colors) { (void)unit_index; return colors; }",
+    "hud_hires_crosshair_bitmap": "struct bitmap_data const *hud_hires_crosshair_bitmap(struct bitmap_data const *bitmap, short sequence_index, short frame_index) { (void)sequence_index; (void)frame_index; return bitmap; }",
+}
+
 # Inactive-path bodies of the desktop port's MCC hooks (port/linux/game/mcc_*.c with mcc_cache_tags_loaded() false).
 MCC_INACTIVE_STUBS = {
     # -1 / NONE: "not an MCC map" / "no such script or object name" (a 0 would be script 0 or object 0)
@@ -381,6 +413,11 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         '#include "rasterizer/rasterizer_console_vars.h"',
         '#include "render/render.h"',
         '#include "game/cheats.h"',
+        '#include "objects/objects.h"',
+        '#include "units/units.h"',
+        '#include "models/models.h"',
+        '#include "models/model_definitions.h"',
+        '#include "game/game_engine.h"',
         "#include <xtl.h>",
         "#include <xbdm.h>",
         "#include <string.h>",
@@ -446,6 +483,9 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         # The merged upstream sources call the desktop port's mcc_* hooks unconditionally; the PS2 build never loads an
         # MCC map, so each hook must answer as its real implementation does when mcc_cache_tags_loaded() is false.
         # The generic stub's 0 is wrong for these (0 means "script 0", "no knockback", "failed checkpoint"...).
+        if name in PORT_INACTIVE_STUBS:
+            lines.append("__attribute__((weak)) " + PORT_INACTIVE_STUBS[name])
+            continue
         if name in MCC_INACTIVE_STUBS:
             lines.append("__attribute__((weak)) " + MCC_INACTIVE_STUBS[name])
             continue
