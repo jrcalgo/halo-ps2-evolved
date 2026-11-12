@@ -48,8 +48,10 @@ Two-pad join (pads 1 and 2) verified: both panels join and select profiles, STAR
 
 Pregame team switching verified up to the launch: in a CTF pregame Right on the D-pad flips Red Team to Blue Team, and the launch token's team bit follows (`P42...` to `P62...`); the match started as CTF with a different spawn view. The engine's team assignment itself was not independently confirmed (no scoreboard or armour check).
 
+Joystick preset SOUTHPAW verified in play (right stick up moves forward).
+
 Not verified: third and fourth pad join (PCSX2 had no multitap bound), system link against a real server,
-a saved gametype starting a match with the right rules, armour colour in play.
+a saved gametype starting a match with the right rules, armour colour in play, the button preset.
 
 Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`). Still present: the old map and game type atlas blocks
 in `menu_textures.bin`; the loader skips them (`MENU_MP_UI_BYTES` comment in `hcu_main_menu.c`), and dropping them needs a matching
