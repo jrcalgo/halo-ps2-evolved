@@ -50,5 +50,10 @@ and the guest keeps CE's default profiles.
 - Team games use the configured team (0/1) for local players, so a menu that
   leaves everyone on team 0 puts all local players on red.
 - `autocenter` is stored in the profile; CE's control mapping does not read it.
-- Not verified on hardware/PCSX2 or by a full gameplay-ELF closure build in
-  this change (no EE toolchain in the authoring environment).
+- Verified on PCSX2 (2026-11-12, Blood Gulch, one player): a profile edited in SETTINGS (colour index 2, invert look, sensitivity 10)
+  produced `player-cfg=P42000a80`, `chain-profiles applied=1` and, in play, an inverted right stick (stick up looked down) at
+  the sensitivity-10 rate (about 78 degrees in 0.6 s). Armour colour, button/joystick presets and flight invert were not
+  exercised, and only pad 1 was driven.
+- Building the guest while `submodules/halo-ce-universal` is mid-merge: `tools/build_guest_from_ce_head.sh <map>` relinks from the
+  submodule HEAD plus `patches/halo-ce-universal-chain-players.patch` through a private bind mount. The merged working tree
+  itself links but halts about 11 seconds into a match (the upstream tag/bsp/script/text validators need a PS2 adaptation).

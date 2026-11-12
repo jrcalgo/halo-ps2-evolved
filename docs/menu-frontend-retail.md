@@ -37,3 +37,16 @@ Emulator: build the menu ELF with `hcu_build_mp_guests.link_menu`, the ISO with 
 PCSX2 headless with keys over xtest (Return = Start, K = Cross, L = Circle, J = Square, I = Triangle, E = R1). PCSX2 needs a
 *formatted* memory card in `memcards/Mcd001.ps2` (an unformatted card logs `main-menu-memory-card-absent result=-2` and the
 menu keeps session data only).
+
+## Status (2026-11-12)
+
+Verified on PCSX2 by screenshot: every screen listed above, profile v3 -> v5 migration and reload, `SYSTEM.DAT` (FOV reaches the
+chain-load), saved gametype persistence, one-player START GAME with `player-cfg`, and in-play controls (see
+`docs/menu-chain-players.md`). All 13 map guests were relinked with the profile hand-off.
+
+Not verified: third and fourth pad join (only pad 1 was driven), pregame team switching, system link against a real server,
+a saved gametype starting a match with the right rules, armour colour in play.
+
+Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`). Still present: the old map and game type atlas blocks
+in `menu_textures.bin`; the loader skips them (`MENU_MP_UI_BYTES` comment in `hcu_main_menu.c`), and dropping them needs a matching
+change in `tools/build_hcu_menu_assets.py` and the size constants.
