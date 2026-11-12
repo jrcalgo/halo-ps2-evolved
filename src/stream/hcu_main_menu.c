@@ -62,22 +62,6 @@ __asm__(
 	"hcu_main_menu_ring_outer_t8:\n"
 	".incbin \"src/stream/assets/halo_ce_ring_outer.t8\"\n"
 	".balign 64\n"
-	".global hcu_main_menu_map_atlas_rgb5a1\n"
-	"hcu_main_menu_map_atlas_rgb5a1:\n"
-	".incbin \"src/stream/assets/halo_ce_map_atlas.rgb5a1\"\n"
-	".balign 64\n"
-	".global hcu_main_menu_gametype_atlas_rgb5a1\n"
-	"hcu_main_menu_gametype_atlas_rgb5a1:\n"
-	".incbin \"src/stream/assets/halo_ce_gametype_atlas.rgb5a1\"\n"
-	".balign 64\n"
-	".global hcu_main_menu_logo_rgb5a1\n"
-	"hcu_main_menu_logo_rgb5a1:\n"
-	".incbin \"src/stream/assets/halo_ce_logo.rgb5a1\"\n"
-	".balign 64\n"
-	".global hcu_main_menu_buttons_rgb5a1\n"
-	"hcu_main_menu_buttons_rgb5a1:\n"
-	".incbin \"src/stream/assets/halo_ce_buttons.rgb5a1\"\n"
-	".balign 64\n"
 	".global hcu_main_menu_planet_t8\n"
 	"hcu_main_menu_planet_t8:\n"
 	".incbin \"src/stream/assets/halo_ce_planet.t8\"\n"
@@ -104,10 +88,6 @@ __asm__(
 	".global hcu_main_menu_sky_mesh_end\n"
 	"hcu_main_menu_sky_mesh_end:\n"
 	".balign 16\n"
-	".global hcu_main_menu_mp_ui_bin\n"
-	"hcu_main_menu_mp_ui_bin:\n"
-	".incbin \"src/stream/assets/halo_ce_mp_ui.bin\"\n"
-	".balign 16\n"
 	".global hcu_main_menu_camera_bin\n"
 	"hcu_main_menu_camera_bin:\n"
 	".incbin \"src/stream/assets/halo_ce_camera.bin\"\n"
@@ -121,10 +101,6 @@ __asm__(
 
 extern const uint8_t hcu_main_menu_ring_inner_t8[];
 extern const uint8_t hcu_main_menu_ring_outer_t8[];
-extern const uint16_t hcu_main_menu_map_atlas_rgb5a1[];
-extern const uint16_t hcu_main_menu_gametype_atlas_rgb5a1[];
-extern const uint16_t hcu_main_menu_logo_rgb5a1[];
-extern const uint16_t hcu_main_menu_buttons_rgb5a1[];
 extern const uint8_t hcu_main_menu_planet_t8[];
 extern const uint16_t hcu_main_menu_space_rgb5a1[];
 extern const uint8_t hcu_main_menu_stars_t8[];
@@ -132,7 +108,6 @@ extern const uint8_t hcu_main_menu_galaxy_t8[];
 extern const uint8_t hcu_main_menu_hd_cluts[];
 extern const uint8_t hcu_main_menu_sky_mesh_bin[];
 extern const uint8_t hcu_main_menu_sky_mesh_end[];
-extern const uint8_t hcu_main_menu_mp_ui_bin[];
 extern const uint8_t hcu_main_menu_camera_bin[];
 extern const uint8_t hcu_main_menu_ring_mesh_bin[];
 extern const uint8_t hcu_main_menu_ring_mesh_end[];
@@ -806,14 +781,6 @@ int hcu_main_menu_describe_prompt(const char *prompt, char *out, size_t out_size
 #define MENU_RING_OUTER_H 512u
 #define MENU_RING_INNER_BYTES (MENU_RING_INNER_W * MENU_RING_INNER_H)
 #define MENU_RING_OUTER_BYTES (MENU_RING_OUTER_W * MENU_RING_OUTER_H)
-#define MENU_MAP_ATLAS_W 512u
-#define MENU_MAP_ATLAS_H 256u
-#define MENU_MAP_ATLAS_BYTES (MENU_MAP_ATLAS_W * MENU_MAP_ATLAS_H * 2u)
-#define MENU_TYPE_ATLAS_W 256u
-#define MENU_TYPE_ATLAS_H 256u
-#define MENU_TYPE_ATLAS_BYTES (MENU_TYPE_ATLAS_W * MENU_TYPE_ATLAS_H * 2u)
-#define MENU_LOGO_BYTES (512u * 128u * 2u)
-#define MENU_BUTTONS_BYTES (256u * 256u * 2u)
 #define MENU_PLANET_SIZE 512u
 #define MENU_PLANET_BYTES (MENU_PLANET_SIZE * MENU_PLANET_SIZE)
 #define MENU_STARS_SIZE 256u
@@ -917,9 +884,6 @@ static int menu_ring_mesh_import(const uint8_t *blob, size_t bytes, int copy)
 #define MENU_UI_POOL_PAGE 162u
 #define MENU_UI_POOL_PAGES 126u
 #define MENU_TEXTURE_PAGES (MENU_UI_POOL_PAGE + MENU_UI_POOL_PAGES)
-/* menu_textures.bin still carries the old map, game type, logo and button atlases and the multiplayer art block
- * (tools/build_hcu_menu_assets.py); they are skipped, not uploaded. */
-#define MENU_MP_UI_BYTES (16u + 2u * 1024u + 384u * 48u * 10u + 256u * 128u * 7u)
 
 static float s_menu_camera_points[MENU_CAMERA_COUNT][10];
 static float s_menu_ring_position[3];
@@ -1976,23 +1940,21 @@ static void menu_space_background(packet2_t *packet, const video_t *video,
 
 
 #define MENU_TEXTURE_SLOTS 14u
-/* menu_load_textures fills these: 0 ring inner T8, 1 ring outer T8, 2 map atlas, 3 game type atlas, 4 logo, 5 buttons,
- * 6 planet T8, 7 glyphs, 8 space, 9 stars T8, 10 galaxy T8, 11 the five HD palettes, 12 retail multiplayer art (or
- * NULL). The package is the same sequence (tools/build_hcu_menu_assets.py), then the multiplayer art, the sky mesh,
- * the camera path and the ring mesh. */
+/* menu_load_textures fills these: 0 ring inner T8, 1 ring outer T8, 2 planet T8, 3 glyphs, 4 space, 5 stars T8,
+ * 6 galaxy T8, 7 the five HD palettes. The package is the same sequence (tools/build_hcu_menu_assets.py), then the
+ * sky mesh, the camera path and the ring mesh. The front-end screens come from menu_frontend.bin instead. */
 static int menu_load_textures(const void *textures[MENU_TEXTURE_SLOTS], void **allocation)
 {
 #if defined(__mips__)
-	static const size_t sizes[12] = {
-		MENU_RING_INNER_BYTES, MENU_RING_OUTER_BYTES, MENU_MAP_ATLAS_BYTES, MENU_TYPE_ATLAS_BYTES,
-		MENU_LOGO_BYTES, MENU_BUTTONS_BYTES, MENU_PLANET_BYTES, MENU_GLYPH_BYTES, MENU_SPACE_BYTES,
+	static const size_t sizes[8] = {
+		MENU_RING_INNER_BYTES, MENU_RING_OUTER_BYTES, MENU_PLANET_BYTES, MENU_GLYPH_BYTES, MENU_SPACE_BYTES,
 		MENU_STARS_BYTES, MENU_GALAXY_BYTES, MENU_HD_CLUTS_BYTES };
 	size_t texture_bytes = 0, at, sky_bytes;
 	unsigned long file_size = 0, read_size = 0;
 	uint8_t *data;
 	int file;
 	unsigned i;
-	for (i = 0; i < 12u; ++i) texture_bytes += sizes[i];
+	for (i = 0; i < 8u; ++i) texture_bytes += sizes[i];
 	hcu_boot_diag_note("tex open", 0, 0, 0);
 	file = hcu_file_bridge_open("D:\\packages\\menu_textures.bin", &file_size);
 	if (file < 0 || file_size < texture_bytes + 12u + MENU_CAMERA_BYTES + 8u) {
@@ -2008,12 +1970,7 @@ static int menu_load_textures(const void *textures[MENU_TEXTURE_SLOTS], void **a
 	}
 	hcu_file_bridge_close(file);
 	at = 0;
-	for (i = 0; i < 12u; ++i) { textures[i] = data + at; at += sizes[i]; }
-	textures[12] = NULL;
-	if (file_size >= at + MENU_MP_UI_BYTES && !memcmp(data + at, "HMUI", 4u)) {
-		textures[12] = data + at;
-		at += MENU_MP_UI_BYTES;
-	}
+	for (i = 0; i < 8u; ++i) { textures[i] = data + at; at += sizes[i]; }
 	sky_bytes = menu_sky_mesh_bytes(data + at, (size_t)file_size - at);
 	if (!sky_bytes || file_size < at + sky_bytes + MENU_CAMERA_BYTES + 8u) { free(data); return -1; }
 	{
@@ -2029,17 +1986,12 @@ static int menu_load_textures(const void *textures[MENU_TEXTURE_SLOTS], void **a
 #else
 	textures[0] = hcu_main_menu_ring_inner_t8;
 	textures[1] = hcu_main_menu_ring_outer_t8;
-	textures[2] = hcu_main_menu_map_atlas_rgb5a1;
-	textures[3] = hcu_main_menu_gametype_atlas_rgb5a1;
-	textures[4] = hcu_main_menu_logo_rgb5a1;
-	textures[5] = hcu_main_menu_buttons_rgb5a1;
-	textures[6] = hcu_main_menu_planet_t8;
-	textures[7] = hcu_main_menu_glyphs_rgb5a1;
-	textures[8] = hcu_main_menu_space_rgb5a1;
-	textures[9] = hcu_main_menu_stars_t8;
-	textures[10] = hcu_main_menu_galaxy_t8;
-	textures[11] = hcu_main_menu_hd_cluts;
-	textures[12] = hcu_main_menu_mp_ui_bin;
+	textures[2] = hcu_main_menu_planet_t8;
+	textures[3] = hcu_main_menu_glyphs_rgb5a1;
+	textures[4] = hcu_main_menu_space_rgb5a1;
+	textures[5] = hcu_main_menu_stars_t8;
+	textures[6] = hcu_main_menu_galaxy_t8;
+	textures[7] = hcu_main_menu_hd_cluts;
 	menu_camera_import(hcu_main_menu_camera_bin, MENU_CAMERA_BYTES);
 	if (menu_ring_mesh_import(hcu_main_menu_ring_mesh_bin,
 		(size_t)(hcu_main_menu_ring_mesh_end - hcu_main_menu_ring_mesh_bin), 0) ||
@@ -2062,12 +2014,12 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 	text_build_atlas(font); text_build_clut(clut);
 	SyncDCache((void *)textures[0], (uint8_t *)textures[0] + MENU_RING_INNER_BYTES);
 	SyncDCache((void *)textures[1], (uint8_t *)textures[1] + MENU_RING_OUTER_BYTES);
-	SyncDCache((void *)textures[6], (uint8_t *)textures[6] + MENU_PLANET_BYTES);
-	SyncDCache((void *)textures[7], (uint8_t *)textures[7] + MENU_GLYPH_BYTES);
-	SyncDCache((void *)textures[8], (uint8_t *)textures[8] + MENU_SPACE_BYTES);
-	SyncDCache((void *)textures[9], (uint8_t *)textures[9] + MENU_STARS_BYTES);
-	SyncDCache((void *)textures[10], (uint8_t *)textures[10] + MENU_GALAXY_BYTES);
-	SyncDCache((void *)textures[11], (uint8_t *)textures[11] + MENU_HD_CLUTS_BYTES);
+	SyncDCache((void *)textures[2], (uint8_t *)textures[2] + MENU_PLANET_BYTES);
+	SyncDCache((void *)textures[3], (uint8_t *)textures[3] + MENU_GLYPH_BYTES);
+	SyncDCache((void *)textures[4], (uint8_t *)textures[4] + MENU_SPACE_BYTES);
+	SyncDCache((void *)textures[5], (uint8_t *)textures[5] + MENU_STARS_BYTES);
+	SyncDCache((void *)textures[6], (uint8_t *)textures[6] + MENU_GALAXY_BYTES);
+	SyncDCache((void *)textures[7], (uint8_t *)textures[7] + MENU_HD_CLUTS_BYTES);
 	SyncDCache(font, font + MENU_FONT_BYTES); SyncDCache(clut, (uint8_t *)clut + MENU_CLUT_BYTES);
 	chain_init(&chain, dma_storage, 512u);
 	if (gs_upload(&chain, textures[0], MENU_RING_INNER_BYTES,
@@ -2076,19 +2028,19 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 		gs_upload(&chain, textures[1], MENU_RING_OUTER_BYTES,
 		(video->tex_base + MENU_RING_OUTER_PAGE * MENU_PAGE_WORDS) / 64u,
 		MENU_RING_OUTER_W / 64u, GS_PSMT8, MENU_RING_OUTER_W, MENU_RING_OUTER_H) ||
-		gs_upload(&chain, textures[6], MENU_PLANET_BYTES,
+		gs_upload(&chain, textures[2], MENU_PLANET_BYTES,
 			(video->tex_base + MENU_PLANET_PAGE * MENU_PAGE_WORDS) / 64u,
 			MENU_PLANET_SIZE / 64u, GS_PSMT8, MENU_PLANET_SIZE, MENU_PLANET_SIZE) ||
-		gs_upload(&chain, textures[7], MENU_GLYPH_BYTES,
+		gs_upload(&chain, textures[3], MENU_GLYPH_BYTES,
 			(video->tex_base + MENU_GLYPH_PAGE * MENU_PAGE_WORDS) / 64u,
 			MENU_GLYPH_W / 64u, GS_PSMCT16S, MENU_GLYPH_W, MENU_GLYPH_H) ||
-		gs_upload(&chain, textures[8], MENU_SPACE_BYTES,
+		gs_upload(&chain, textures[4], MENU_SPACE_BYTES,
 			(video->tex_base + MENU_SPACE_PAGE * MENU_PAGE_WORDS) / 64u,
 			2u, GS_PSMCT16S, 128u, 128u) ||
-		gs_upload(&chain, textures[9], MENU_STARS_BYTES,
+		gs_upload(&chain, textures[5], MENU_STARS_BYTES,
 			(video->tex_base + MENU_STARS_PAGE * MENU_PAGE_WORDS) / 64u,
 			MENU_STARS_SIZE / 64u, GS_PSMT8, MENU_STARS_SIZE, MENU_STARS_SIZE) ||
-		gs_upload(&chain, textures[10], MENU_GALAXY_BYTES,
+		gs_upload(&chain, textures[6], MENU_GALAXY_BYTES,
 			(video->tex_base + MENU_GALAXY_PAGE * MENU_PAGE_WORDS) / 64u,
 			MENU_GALAXY_W / 64u, GS_PSMT8, MENU_GALAXY_W, MENU_GALAXY_H) ||
 		gs_upload(&chain, font, MENU_FONT_BYTES,
@@ -2098,7 +2050,7 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 		(video->tex_base + MENU_CLUT_PAGE * MENU_PAGE_WORDS) / 64u,
 		1u, GS_PSMCT32, 16u, 16u)) return -1;
 	for (unsigned i = 0; i < 5u; ++i)
-		if (gs_upload(&chain, (const uint8_t *)textures[11] + i * 1024u, 1024u,
+		if (gs_upload(&chain, (const uint8_t *)textures[7] + i * 1024u, 1024u,
 			hd_clut_block + i * (MENU_HD_CLUT_WORDS / 64u), 1u, GS_PSMCT32, 16u, 16u)) return -1;
 	chain_end(&chain, 0); SyncDCache(dma_storage, (uint8_t *)dma_storage + chain_qwords(&chain) * 16u);
 	dma_channel_send_chain(DMA_CHANNEL_GIF, dma_storage, 0, 0, 0); dma_wait_fast();

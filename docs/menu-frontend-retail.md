@@ -53,6 +53,8 @@ Joystick preset SOUTHPAW verified in play (right stick up moves forward).
 Not verified: third and fourth pad join (PCSX2 had no multitap bound), system link against a real server,
 a saved gametype starting a match with the right rules, armour colour in play, the button preset.
 
-Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`). Still present: the old map and game type atlas blocks
-in `menu_textures.bin`; the loader skips them (`MENU_MP_UI_BYTES` comment in `hcu_main_menu.c`), and dropping them needs a matching
-change in `tools/build_hcu_menu_assets.py` and the size constants.
+Removed: the hand-drawn fallback pages and 5x7 text (`hcu_main_menu.c`), and the old map, game type, logo, button and multiplayer
+(`HMUI`) atlas blocks from `menu_textures.bin` (about 1 MB smaller). The package is now ring inner/outer, planet, glyphs, space, stars,
+galaxy, HD palettes, then the sky mesh, camera path and ring mesh (`tools/build_hcu_menu_assets.py`, `menu_load_textures`). Verified by
+booting the rebuilt ISO: title, ring, planet, sky and the multiplayer screens render unchanged. An existing cached `menu_textures.bin`
+has the old layout: rebuild it with `build_hcu_opl_iso.py --refresh-menu-assets`.

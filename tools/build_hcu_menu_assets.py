@@ -24,8 +24,6 @@ from halo2ps2.tagindex import TagIndex  # noqa: E402
 from tools.n64.xiso import XboxDisc  # noqa: E402
 
 
-MAP_BITMAP = r"ui\shell\bitmaps\mp_map_grafix"
-GAME_TYPE_BITMAP = r"ui\shell\bitmaps\game_type_grafix"
 RING_INNER_BITMAP = r"scenery\halo\bitmaps\halo inner ring"
 RING_OUTER_BITMAP = r"scenery\halo\bitmaps\halo outer ring"
 LOGO_BITMAP = r"ui\shell\main_menu\halo_logo"
@@ -57,7 +55,6 @@ SKY_NODE_ROTATION = 0.0
 
 # Retail multiplayer screen art (ui.map). Headers are blue glow text and the option pictures are blue line art, so both
 # pack as 8-bit indices with one shared palette each: 1 byte per pixel instead of the 2 an RGB5A1 texture takes.
-MP_UI_MAGIC = b"HMUI"
 MP_HEADER_SIZE = (384, 48)  # retail 512x64 at 0.75; the 512-wide PS2 menu shows it at about 0.8 of retail's 640
 MP_PANEL_SIZE = (256, 128)
 _SHELL = "ui\\shell\\main_menu\\"
@@ -154,16 +151,6 @@ def decode_group(ui_map: Path, tag_path: str) -> list[Image.Image]:
 PICTURE_CROP = (0, 0, 140, 114)
 
 
-def write_atlas(images: list[Image.Image], count: int, columns: int, rows: int,
-                destination: Path, name: str) -> None:
-    atlas = Image.new("RGBA", (columns * 128, rows * 64), (0, 0, 0, 0))
-    for index, image in enumerate(images[:count]):
-        tile = image.crop(PICTURE_CROP).resize((128, 64), Image.Resampling.LANCZOS)
-        atlas.alpha_composite(tile, ((index % columns) * 128, (index // columns) * 64))
-    atlas.save(destination / f"{name}.png")
-    (destination / f"{name}.rgb5a1").write_bytes(rgb5a1(atlas))
-
-
 def quantize_t8(image: Image.Image, transparent: bool = False) -> tuple[bytes, bytes]:
     """Returns (indices, palette) for a PSMT8 texture with a CT32 CLUT in the GS's storage order, dithered to the
     palette so smooth gradients (the ring's hull, the planet, the galaxy) do not band. With `transparent`, index 0 is
@@ -222,27 +209,6 @@ def quantize_rgba(sheet: Image.Image) -> tuple[bytes, bytes]:
         slot = (index & 0xE7) | ((index & 0x08) << 1) | ((index & 0x10) >> 1)
         clut[slot * 4:slot * 4 + 4] = bytes((r, g, b, (a * 128 + 127) // 255))
     return paletted.tobytes(), bytes(clut)
-
-
-def write_mp_ui(ui_map: Path, destination: Path) -> bytes:
-    """Writes halo_ce_mp_ui.bin: 'HMUI', header CLUT, panel CLUT, 384x480 header atlas, 256x896 panel atlas."""
-    hw, hh = MP_HEADER_SIZE
-    headers = Image.new("RGBA", (hw, hh * len(MP_HEADERS)), (0, 0, 0, 0))
-    for row, path in enumerate(MP_HEADERS):
-        art = decode_group(ui_map, path)[MP_HEADER_IMAGE.get(path, 0)].resize((hw, hh), Image.Resampling.LANCZOS)
-        headers.alpha_composite(art, (0, row * hh))
-    pw, ph = MP_PANEL_SIZE
-    panels = Image.new("RGBA", (pw, ph * len(MP_PANELS)), (0, 0, 0, 0))
-    for row, (path, image) in enumerate(MP_PANELS):
-        art = decode_group(ui_map, path)[image].resize((pw, ph), Image.Resampling.LANCZOS)
-        panels.alpha_composite(art, (0, row * ph))
-    headers.save(destination / "halo_ce_mp_headers.png")
-    panels.save(destination / "halo_ce_mp_panels.png")
-    header_pixels, header_clut = quantize_rgba(headers)
-    panel_pixels, panel_clut = quantize_rgba(panels)
-    blob = MP_UI_MAGIC + bytes(12) + header_clut + panel_clut + header_pixels + panel_pixels
-    (destination / "halo_ce_mp_ui.bin").write_bytes(blob)
-    return blob
 
 
 def write_title_art(ui_map: Path, destination: Path) -> bytes:
@@ -599,10 +565,6 @@ def main() -> int:
         finally:
             disc.close()
         mapinfo.decompress(compressed, decompressed)
-        write_atlas(decode_group(decompressed, MAP_BITMAP), 13, 4, 4,
-                    args.out, "halo_ce_map_atlas")
-        write_atlas(decode_group(decompressed, GAME_TYPE_BITMAP), 6, 2, 4,
-                    args.out, "halo_ce_gametype_atlas")
         cluts = [
             write_t8_texture(decode_group(decompressed, RING_INNER_BITMAP)[0], RING_INNER_SIZE,
                              args.out, "halo_ce_ring_inner"),
@@ -617,7 +579,6 @@ def main() -> int:
         cluts.append(write_t8_texture(decode_group(decompressed, GALAXY_BITMAP)[0], GALAXY_SIZE,
                                       args.out, "halo_ce_galaxy"))
         (args.out / "halo_ce_hd_cluts.bin").write_bytes(b"".join(cluts))
-        mp_ui = write_mp_ui(decompressed, args.out)
         camera_path = write_menu_camera_path(decompressed, args.out)
         sky_mesh = write_sky_mesh(decompressed, args.out)
         ring_mesh = write_menu_ring_mesh(decompressed, args.out)
@@ -630,14 +591,12 @@ def main() -> int:
         args.package_out.parent.mkdir(parents=True, exist_ok=True)
         # Order matches menu_load_textures in src/stream/hcu_main_menu.c.
         parts = [(args.out / f"{name}.t8").read_bytes() for name in ("halo_ce_ring_inner", "halo_ce_ring_outer")]
-        parts += [(args.out / f"{name}.rgb5a1").read_bytes() for name in (
-            "halo_ce_map_atlas", "halo_ce_gametype_atlas", "halo_ce_logo", "halo_ce_buttons")]
         parts.append((args.out / "halo_ce_planet.t8").read_bytes())
         parts.append((args.out / "ps2_button_glyphs.rgb5a1").read_bytes())
         parts.append((args.out / "halo_ce_space.rgb5a1").read_bytes())
         parts += [(args.out / f"{name}.t8").read_bytes() for name in ("halo_ce_stars", "halo_ce_galaxy")]
         parts.append((args.out / "halo_ce_hd_cluts.bin").read_bytes())
-        args.package_out.write_bytes(b"".join(parts) + mp_ui + sky_mesh + camera_path + ring_mesh)
+        args.package_out.write_bytes(b"".join(parts) + sky_mesh + camera_path + ring_mesh)
     return 0
 
 
