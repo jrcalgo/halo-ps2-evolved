@@ -335,6 +335,39 @@ def name_params(params: str) -> str:
     return ", ".join(named) or "void"
 
 
+# Inactive-path bodies of the desktop port's MCC hooks (port/linux/game/mcc_*.c with mcc_cache_tags_loaded() false).
+MCC_INACTIVE_STUBS = {
+    # -1 / NONE: "not an MCC map" / "no such script or object name" (a 0 would be script 0 or object 0)
+    "mcc_syntax_scenario_valid": "int mcc_syntax_scenario_valid(const void *scenario) { (void)scenario; return -1; }",
+    "mcc_script_find": "short mcc_script_find(const char *name) { (void)name; return -1; }",
+    "mcc_object_names_get": "long mcc_object_names_get(short name) { (void)name; return -1; }",
+    "mcc_parameter_type": "int mcc_parameter_type(const void *node, short *owner) { (void)node; (void)owner; return -1; }",
+    "mcc_parameter_compile": "int mcc_parameter_compile(const void *node) { (void)node; return -1; }",
+    "mcc_parameter_set_valid": "int mcc_parameter_set_valid(const void *node, const void *value) { (void)node; (void)value; return -1; }",
+    "mcc_script_parse_ai": "int mcc_script_parse_ai(void *node, const char *text) { (void)node; (void)text; return -1; }",
+    "mcc_grenades_next": "short mcc_grenades_next(long unit, short current, short delta) { (void)unit; (void)current; (void)delta; return -1; }",
+    # success: checkpoints of a non-MCC map have nothing extra to capture, validate or restore
+    "mcc_checkpoint_capture": "int mcc_checkpoint_capture(void *image, unsigned long total, unsigned long used, unsigned long capacity) { (void)image; (void)total; (void)used; (void)capacity; return 1; }",
+    "mcc_checkpoint_validate": "int mcc_checkpoint_validate(const void *image, unsigned long total, unsigned long used, unsigned long capacity, const void *current) { (void)image; (void)total; (void)used; (void)capacity; (void)current; return 1; }",
+    "mcc_checkpoint_restore": "int mcc_checkpoint_restore(const void *image, unsigned long total, unsigned long used, unsigned long capacity) { (void)image; (void)total; (void)used; (void)capacity; return 1; }",
+    # pass-through values
+    "mcc_hud_child_placement": "const void *mcc_hud_child_placement(const void *parent, const void *element, void *storage) { (void)element; (void)storage; return parent; }",
+    "mcc_game_speed_client": "float mcc_game_speed_client(float original) { return original; }",
+    "mcc_game_speed_clock": "unsigned long mcc_game_speed_clock(unsigned long now) { return now; }",
+    "mcc_terminal_line_height": "short mcc_terminal_line_height(long font, short height) { (void)font; return height; }",
+    "mcc_particle_system_markers": "short mcc_particle_system_markers(long object_index, short attachment_index, unsigned long flags, void *markers, short world_count) { (void)object_index; (void)attachment_index; (void)flags; (void)markers; return world_count; }",
+    # real-valued neutral scales
+    "mcc_campaign_mix_gain": "float mcc_campaign_mix_gain(int music) { (void)music; return 1.0f; }",
+    "mcc_hud_canvas_scale": "float mcc_hud_canvas_scale(void) { return 1.0f; }",
+    "mcc_hud_bitmap_scale": "float mcc_hud_bitmap_scale(long group) { (void)group; return 1.0f; }",
+    # TRUE: no MCC rules to reject the object, nothing hides the particle system
+    "mcc_vehicle_placement_allowed": "int mcc_vehicle_placement_allowed(const void *placement) { (void)placement; return 1; }",
+    "mcc_particle_system_visible": "int mcc_particle_system_visible(long object_index, unsigned long flags, short viewer) { (void)object_index; (void)flags; (void)viewer; return 1; }",
+    # the legacy scalar gate: struct damage_definition.instantaneous_acceleration (offset 48) > _real_epsilon
+    "mcc_damage_acceleration": "int mcc_damage_acceleration(const void *definition, float scale, const void *direction, void *acceleration) { (void)scale; (void)direction; (void)acceleration; return *(const float *)((const char *)definition + 48) > 0.0001f; }",
+}
+
+
 def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, list[str]]:
     weak_names = weak_names or set()
     texts = load_texts()
@@ -407,6 +440,23 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         if name == "custom_edition_structure_bsp_proc_set":
             # declared only in the Linux port's cache_file_formats.h; the PS2 build has no custom-edition BSP validator
             lines.append("__attribute__((weak)) void custom_edition_structure_bsp_proc_set(void *proc) {}")
+            continue
+        # Streamer-mode text filtering (port/linux/game/text_filter.c) has no PS2 build: the strings pass through
+        # unchanged. A generated stub returning 0 made draw_string assert on a NULL string.
+        # The merged upstream sources call the desktop port's mcc_* hooks unconditionally; the PS2 build never loads an
+        # MCC map, so each hook must answer as its real implementation does when mcc_cache_tags_loaded() is false.
+        # The generic stub's 0 is wrong for these (0 means "script 0", "no knockback", "failed checkpoint"...).
+        if name in MCC_INACTIVE_STUBS:
+            lines.append("__attribute__((weak)) " + MCC_INACTIVE_STUBS[name])
+            continue
+        if name == "text_filter_string":
+            lines.append("__attribute__((weak)) const char *text_filter_string(const char *string) { return string; }")
+            continue
+        if name == "text_filter_unicode":
+            lines.append("__attribute__((weak)) const void *text_filter_unicode(const void *string) { return string; }")
+            continue
+        if name in ("text_filter_suspend", "text_filter_resume"):
+            lines.append("__attribute__((weak)) void %s(void) {}" % name)
             continue
         if name == "hcu_online_note_action":
             lines.append("__attribute__((weak)) void hcu_online_note_action(void const *action) {}")
