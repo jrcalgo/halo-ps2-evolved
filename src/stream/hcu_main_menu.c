@@ -1461,23 +1461,6 @@ static void menu_flat_vertex(packet2_t *packet, int x, int y,
 	packet2_add_u64(packet, menu_xy(x, y)); packet2_add_u64(packet, 0x00ffffffu);
 }
 
-static void menu_flat_rect(packet2_t *packet, int x0, int y0, int x1, int y1,
-	unsigned r, unsigned g, unsigned b, unsigned a)
-{
-	packet2_add_u64(packet, GIF_TAG(2, 0, 1,
-		GS_PRIM(GSX_PRIM_SPRITE, 0, 0, 0, a < 0x80u, 0, 1, 0, 0), GIFX_FLG_PACKED, 2));
-	packet2_add_u64(packet, 0x51);
-	menu_flat_vertex(packet, x0, y0, r, g, b, a); menu_flat_vertex(packet, x1, y1, r, g, b, a);
-}
-
-static void menu_frame(packet2_t *packet, int x0, int y0, int x1, int y1)
-{
-	menu_flat_rect(packet, x0, y0, x1, y0 + 2, 112, 190, 255, 0x78);
-	menu_flat_rect(packet, x0, y1 - 2, x1, y1, 112, 190, 255, 0x78);
-	menu_flat_rect(packet, x0, y0 + 2, x0 + 2, y1 - 2, 112, 190, 255, 0x78);
-	menu_flat_rect(packet, x1 - 2, y0 + 2, x1, y1 - 2, 112, 190, 255, 0x78);
-}
-
 static void menu_flat_state(packet2_t *packet, const video_t *video)
 {
 	packet2_add_u64(packet, GIF_TAG(3, 0, 0, 0, GIFX_FLG_PACKED, 1)); packet2_add_u64(packet, GIF_REGS_AD);
@@ -1978,117 +1961,6 @@ static void menu_planet(packet2_t *packet, const video_t *video, unsigned frame)
 	menu_sky_quad_draw(packet, video, &s_menu_planet_quad);
 }
 
-static unsigned menu_text_width(const char *text, unsigned scale)
-{
-	return (unsigned)strlen(text) * TEXT_CELL_W * scale;
-}
-
-static void menu_text_span(packet2_t *packet, const video_t *video, int x, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a,
-	const char *text, unsigned length)
-{
-	unsigned count = 0, i;
-	if (!text || !length) return;
-	for (i = 0; i < length; ++i) if (text[i] != ' ') ++count;
-	if (!count) return;
-	menu_texture_state(packet, video, MENU_FONT_PAGE, GS_PSMT8, 7, 6,
-		TEXT_ATLAS_W / 64u, MENU_CLUT_PAGE, 0);
-	packet2_add_u64(packet, GIF_TAG(count * 2u, 0, 1,
-		GS_PRIM(GSX_PRIM_SPRITE, 0, 1, 0, 1, 0, 1, 0, 0), GIFX_FLG_PACKED, 3));
-	packet2_add_u64(packet, 0x531);
-	for (i = 0; i < length; ++i) {
-		unsigned ch = (unsigned char)text[i], cell, u, v;
-		if (ch >= 'a' && ch <= 'z') ch -= 32;
-		if (ch == ' ') continue;
-		if (ch < 32u || ch >= 128u) ch = '?';
-		cell = ch - 32u; u = (cell % 16u) * 8u; v = (cell / 16u) * 8u;
-		menu_vertex(packet, x + (int)(i * TEXT_CELL_W * scale), y, (int)u, (int)v, r, g, b, a);
-		menu_vertex(packet, x + (int)((i * TEXT_CELL_W + TEXT_CELL_W) * scale),
-			y + (int)(TEXT_CELL_H * scale), (int)(u + TEXT_CELL_W),
-			(int)(v + TEXT_CELL_H), r, g, b, a);
-	}
-}
-
-static void menu_text(packet2_t *packet, const video_t *video, int x, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a, const char *text)
-{
-	menu_text_span(packet, video, x, y, scale, r, g, b, a, text, (unsigned)strlen(text));
-}
-
-static void menu_glyph(packet2_t *packet, const video_t *video, int x, int y,
-	unsigned size, unsigned icon)
-{
-	int u;
-	if (icon >= (unsigned)MENU_GLYPH_COUNT) return;
-	u = (int)icon * (int)MENU_GLYPH_SRC;
-	/* Nearest keeps the 1px transparent gutter from blending into the next cell.
-	 * RGB5A1 stores transparency as a cleared alpha bit. TEXA must map that bit
-	 * to alpha 0, and the test must discard it, or the GS paints a black square. */
-	menu_texture_state(packet, video, MENU_GLYPH_PAGE, GS_PSMCT16S, 8, 4,
-		MENU_GLYPH_W / 64u, 0, 1);
-	packet2_add_u64(packet, GIF_TAG(2, 0, 0, 0, GIFX_FLG_PACKED, 1));
-	packet2_add_u64(packet, GIF_REGS_AD);
-	packet2_add_u64(packet, 0x80ull << 32); packet2_add_u64(packet, GS_A_TEXA);
-	packet2_add_u64(packet, GS_TEST(1, 6, 0, 0, 0, 0, 1, 1)); packet2_add_u64(packet, GS_A_TEST_1);
-	packet2_add_u64(packet, GIF_TAG(2, 0, 1,
-		GS_PRIM(GSX_PRIM_SPRITE, 0, 1, 0, 1, 0, 1, 0, 0), GIFX_FLG_PACKED, 3));
-	packet2_add_u64(packet, 0x531);
-	menu_vertex(packet, x, y, u, 0, 128, 128, 128, 0x80);
-	menu_vertex(packet, x + (int)size, y + (int)size,
-		u + (int)MENU_GLYPH_SRC - 1, (int)MENU_GLYPH_SRC - 1, 128, 128, 128, 0x80);
-}
-
-static unsigned menu_prompt_width(const menu_prompt_piece *pieces, unsigned count,
-	unsigned scale)
-{
-	unsigned i, width = 0;
-	for (i = 0; i < count; ++i) {
-		width += pieces[i].kind == MENU_PROMPT_ICON ? MENU_GLYPH_SRC * scale :
-			pieces[i].length * TEXT_CELL_W * scale;
-	}
-	return width;
-}
-
-static void menu_prompt_pieces(packet2_t *packet, const video_t *video, int x, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a,
-	const menu_prompt_piece *pieces, unsigned count)
-{
-	unsigned i; int cursor = x;
-	int icon_y = y + ((int)(TEXT_CELL_H * scale) - (int)(MENU_GLYPH_SRC * scale)) / 2;
-	for (i = 0; i < count; ++i) {
-		unsigned advance;
-		if (pieces[i].kind == MENU_PROMPT_ICON) {
-			menu_glyph(packet, video, cursor, icon_y, MENU_GLYPH_SRC * scale, pieces[i].icon);
-			advance = MENU_GLYPH_SRC * scale;
-		} else {
-			menu_text_span(packet, video, cursor, y, scale, r, g, b, a,
-				pieces[i].text, pieces[i].length);
-			advance = pieces[i].length * TEXT_CELL_W * scale;
-		}
-		cursor += (int)advance;
-	}
-}
-
-static void menu_text_center(packet2_t *packet, const video_t *video, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a, const char *text)
-{
-	menu_text(packet, video, (VIDEO_WIDTH - (int)menu_text_width(text, scale)) / 2,
-		y, scale, r, g, b, a, text);
-}
-
-static void menu_prompt_center(packet2_t *packet, const video_t *video, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a, const char *text)
-{
-	menu_prompt_piece pieces[48]; unsigned count = 0, width;
-	if (!text || menu_prompt_parse(text, pieces, 48, &count)) {
-		menu_text_center(packet, video, y, scale, r, g, b, a, text ? text : "");
-		return;
-	}
-	width = menu_prompt_width(pieces, count, scale);
-	menu_prompt_pieces(packet, video, (VIDEO_WIDTH - (int)width) / 2, y,
-		scale, r, g, b, a, pieces, count);
-}
-
 static void menu_space_background(packet2_t *packet, const video_t *video,
 	unsigned frame)
 {
@@ -2101,33 +1973,6 @@ static void menu_space_background(packet2_t *packet, const video_t *video,
 	menu_image(packet, video, MENU_SPACE_PAGE, 7, 7, 2,
 		0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, 0, 0, 255, 255);
 }
-
-static void menu_page(packet2_t *packet, const video_t *video, const char *title, const char *footer)
-{
-	menu_flat_rect(packet, 14, 18, 498, 430, 0, 7, 22, 0x64); menu_frame(packet, 14, 18, 498, 430);
-	menu_text(packet, video, 34, 34, 3, 225, 236, 248, 0x80, title);
-	menu_flat_rect(packet, 32, 66, 480, 68, 84, 145, 220, 0x68);
-	if (footer) menu_prompt_center(packet, video, 408, 1, 82, 128, 181, 0x72, footer);
-}
-
-
-static void menu_row(packet2_t *packet, const video_t *video, int x0, int x1,
-	int y, int selected, const char *label, const char *value)
-{
-	/* A long value (KING OF THE HILL) drops to the small font rather than run into the label. */
-	unsigned value_scale = 2;
-	if (value && menu_text_width(label, 2) + menu_text_width(value, 2) + 40u > (unsigned)(x1 - x0)) value_scale = 1;
-	if (selected) { menu_flat_rect(packet, x0, y, x1, y + 30, 27, 67, 116, 0x58); menu_frame(packet, x0, y, x1, y + 30); }
-	menu_text(packet, video, x0 + 10, y + 7, 2, selected ? 231 : 126,
-		selected ? 239 : 185, selected ? 248 : 236, 0x80, label);
-	if (value) {
-		int x = x1 - 10 - (int)menu_text_width(value, value_scale);
-		menu_text(packet, video, x, y + (value_scale == 1 ? 11 : 7), value_scale, selected ? 255 : 143,
-			selected ? 255 : 199, selected ? 255 : 239, 0x80, value);
-	}
-}
-
-/* A track from x0 to x1 at y with a filled part and a knob at position/range (the video page's field of view). */
 
 
 #define MENU_TEXTURE_SLOTS 14u
@@ -2375,22 +2220,6 @@ static int menu_theme_queue_loop(unsigned *seed, unsigned *played, unsigned *las
 	return 0;
 }
 #endif
-
-static void menu_online(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	char label[32], value[48];
-	int count = hcu_online_menu_row_count();
-	int selected = hcu_online_menu_selected();
-	int first = selected > 5 ? selected - 5 : 0;
-	int i;
-	(void)state;
-	menu_page(packet, video, hcu_online_menu_title(), "CROSS SELECT   SQUARE REFRESH   CIRCLE BACK");
-	menu_text(packet, video, 40, 78, 1, 143, 199, 239, 0x80, hcu_online_menu_status());
-	for (i = 0; i < 6 && first + i < count; ++i) {
-		hcu_online_menu_row(first + i, label, sizeof label, value, sizeof value);
-		menu_row(packet, video, 32, 470, 110 + i * 40, first + i == selected, label, value);
-	}
-}
 
 enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 	void *dma_storage, size_t dma_bytes, arena_t *scratch)
@@ -2673,7 +2502,6 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		/* the retail pages: a missing or failed front-end package leaves the background alone */
 		case HCU_MAIN_MENU_PAGE_TITLE: case HCU_MAIN_MENU_PAGE_CONNECT: case HCU_MAIN_MENU_PAGE_TYPE:
 		case HCU_MAIN_MENU_PAGE_MAP_SELECT: case HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT: case HCU_MAIN_MENU_PAGE_LOBBY: break;
-		case HCU_MAIN_MENU_PAGE_ONLINE: menu_online(&packet, video, &state); break;
 		default: break; /* the settings pages are drawn from the front-end package only */
 		}
 		if ((size_t)(packet.next - packet.base) >= MENU_PACKET_QW - 16u) {
