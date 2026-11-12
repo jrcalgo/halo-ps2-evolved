@@ -73,6 +73,9 @@ one pad boots to a rendered match with HUD at 30 FPS and `chain-profiles applied
 poses change between shots, about 12 FPS), but the fourth viewport is black from the start and no viewport shows a HUD.
 The texture cache thrashes (`[tex] defers: ... victim/run 101009`).
 
+Two pads on the merged guest work: both viewports draw with a HUD and radar, `chain-profiles applied=2`, about 20 FPS. So the
+black viewport and missing HUD appear only at four players.
+
 The pre-merge shipped guest drew all four viewports in the earlier four-pad run (docs/menu-frontend-retail.md). One
 attempt on it today went back to the title menu after `chain-load ... players=4` with no halt line, which was not
 repeated or diagnosed, so it is not evidence either way. Both of my private builds (head+patch and merged) used the
