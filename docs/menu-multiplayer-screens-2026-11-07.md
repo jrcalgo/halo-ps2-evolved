@@ -1,5 +1,7 @@
 # Retail multiplayer screens in the PS2 menu (2026-11-07)
 
+> **Superseded 2026-11-12:** the screens are now drawn from the retail `ui.map` layout. See `docs/menu-frontend-retail.md`. The art/VRAM notes below describe the earlier hand-drawn layer.
+
 The PS2 multiplayer menu now follows the retail Xbox flow and uses the retail art from `ui.map`.
 
 ## Flow

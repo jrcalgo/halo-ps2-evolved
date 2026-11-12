@@ -1,0 +1,39 @@
+# Retail front-end menus (2026-11-12)
+
+Every front-end screen is drawn from the retail `ui.map` layout, replayed by `src/stream/hcu_menu_ui.c` from the build-time
+package `menu_frontend.bin` (format: `docs/menu-frontend-package.md`, builder: `tools/hcu_frontend_layout.py`). Retail
+assets are never tracked; the ISO build extracts them from the retail XISO.
+
+| Area | Screens (`HCU_MENU_SCREEN_*`) | Code |
+|---|---|---|
+| Title, type, split join/profile, map, gametype, pregame | TITLE, MP_TYPE, SPLIT_JOIN, SPLIT_PROFILE_SELECT(ED), MAP_SELECT, GAMETYPE_SELECT, PREGAME | `hcu_menu_pages.c`, `hcu_main_menu.c` |
+| Settings | PROFILE_SELECT/EDIT/NAME, CONTROLLER_OPTIONS, ADVANCED_CONTROLS, COLOR_SELECT, PROFILE_DELETE_CONFIRM, PROFILE_SAVING | `hcu_menu_settings.c` (state), `hcu_menu_settings_ui.c` (draw) |
+| VIDEO & AUDIO | R1 on the profile picker; ADVANCED_CONTROLS layout with code-driven rows; SYSTEM.DAT only | `hcu_menu_settings.c` |
+| Edit gametypes | MP_PROFILE_SELECT/EDIT/NAME, MP_RULES_*, MP_PLAYER/ITEM/INDICATOR_OPTIONS, MP_GAMETYPE_PICK, MP_DELETE_CONFIRM | `hcu_menu_gametypes.c`, `hcu_menu_gametypes_ui.c` |
+| System link | LINK_JOIN, LINK_SERVER_LIST, LINK_PREGAME | `hcu_menu_link.c`, `hcu_online_menu.c` |
+| Name entry | on-screen keyboard (retail uses the Xbox system keyboard, not in ui.map) | `hcu_menu_keyboard.c` |
+
+Deliberately omitted (not available in this port): LOAD CAMPAIGN, GAME DEMOS, QUICK START, COOPERATIVE PLAY, Create Game on the
+server list, the pregame DELAY GAME row.
+
+## Storage (memory card, `/HALOPS2/`)
+
+* `PROFILEn.DAT`: record v5 (`hcu_menu_settings.h`): name, colour 0-17, button preset 0-4, joystick preset 0-3, look
+  sensitivity 1-10, invert look, vibration, invert flight, auto-centre, 16 saved gametypes. v2-v4 records load and migrate.
+* `GTNAMES.DAT`: gametype names for every profile. `SYSTEM.DAT`: video/audio settings and the link address, never in a profile.
+* libmc takes the PS2 open flags (`MENU_MC_*`), not newlib's `O_*`. Newlib's `O_RDONLY` is 0, which made every read fail with -5
+  and every write create an empty file. Transfers must be a multiple of 16 bytes.
+* Old records were whole structs: 4-byte aligned, so v4 is 644 bytes, v3 628 (verified against a real v3 card file).
+
+## Gameplay hand-off
+
+START GAME passes each joined player's profile through the chain argv token `P` (`docs/menu-chain-players.md`).
+
+## Testing
+
+Host: `pytest tests/test_hcu_menu_ui.py tests/test_hcu_main_menu.py tests/test_hcu_chain_players.py tests/test_hcu_frontend_layout.py
+tests/test_hcu_menu_keyboard.py tests/test_hcu_online_menu.py tests/test_hcu_menu_gametypes.py`.
+Emulator: build the menu ELF with `hcu_build_mp_guests.link_menu`, the ISO with `tools/build_hcu_opl_iso.py --elf ...`, run
+PCSX2 headless with keys over xtest (Return = Start, K = Cross, L = Circle, J = Square, I = Triangle, E = R1). PCSX2 needs a
+*formatted* memory card in `memcards/Mcd001.ps2` (an unformatted card logs `main-menu-memory-card-absent result=-2` and the
+menu keeps session data only).
