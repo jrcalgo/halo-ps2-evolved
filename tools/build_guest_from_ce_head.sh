@@ -1,6 +1,8 @@
 #!/bin/bash
 # Relink a gameplay guest against halo-ce-universal HEAD + patches/halo-ce-universal-chain-players.patch
 # without touching the submodule working tree (useful while it is mid-merge).
+# WARNING: HEAD has less than the working tree the shipped ELFs were built from (camo shimmer, FOV zoom ...); use this to
+# check the profile hand-off, not to replace shipped guests. It overwrites build/c3/<guest>/<ELF>: copy the shipped one first.
 # usage: tools/build_guest_from_ce_head.sh <guest-name>   (e.g. bloodgulch)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

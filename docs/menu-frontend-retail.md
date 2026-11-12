@@ -50,7 +50,7 @@ Pregame team switching verified up to the launch: in a CTF pregame Right on the 
 
 Joystick preset SOUTHPAW verified in play (right stick up moves forward).
 
-Four-pad join verified with PCSX2's multitap enabled (`MultitapPort1 = true`; Pad1, Pad3, Pad4 and Pad5 are slots A-D): all four panels join and select, START GAME carries four tokens (`player-cfg=P42080a80020003800300038006000380`), and the guest logs `chain-profiles applied=4`, `local-players=4`. Finding, not fixed: in that four-player Blood Gulch match only three split-screen viewports drew; the fourth quadrant stayed black (about 10 FPS). It is a gameplay-side issue and was not checked against the pre-menu build.
+Four-pad join verified with PCSX2's multitap enabled (`MultitapPort1 = true`; Pad1, Pad3, Pad4 and Pad5 are slots A-D): all four panels join and select, START GAME carries four tokens (`player-cfg=P42080a80020003800300038006000380`), and the guest logs `chain-profiles applied=4`, `local-players=4`. With the pre-merge shipped guest (which ignores the tokens) the same four-pad match draws all four viewports; an earlier head+patch guest drew only three, so that was an artifact of that build (see the caveat in `docs/menu-chain-players.md`).
 
 Not verified: system link against a real server,
 a saved gametype starting a match with the right rules, armour colour in play, the button preset.
