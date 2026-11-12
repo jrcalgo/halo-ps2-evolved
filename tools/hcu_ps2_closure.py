@@ -440,7 +440,14 @@ def main() -> None:
          "--inlines", str(HCU / "source"),
          "--inlines", str(HCU / "port/include/xdk")],
         cwd=ROOT, check=True)
-    includes = ["-I" + str(HCU / item) for item in manifest["include_dirs"]]
+    # The retail pause screen's layout, read from a retail map (see tools/hcu_pause_menu.py).
+    subprocess.run(
+        [sys.executable, str(ROOT / "tools/hcu_pause_menu.py"),
+         str(ROOT / "build/retail-maps/decompressed/bloodgulch.map"),
+         "--c-header", str(output / "hcu_pause_menu_layout.h")],
+        cwd=ROOT, check=True)
+    includes = ["-I" + str(output)]
+    includes.extend("-I" + str(HCU / item) for item in manifest["include_dirs"])
     includes.extend(("-I" + str(ROOT / "src"),
                      "-I" + str(ROOT / "src/stream")))
     includes.extend(("-I" + str(prefix / "ps2sdk/common/include"),
@@ -672,9 +679,15 @@ def main() -> None:
                 # partial --gc-sections link cannot see those parent writes.
                 roots.extend(("hcu_chain_launch_present", "hcu_chain_game_type",
                               "hcu_chain_score", "hcu_chain_players",
-                              "hcu_chain_rules", "hcu_chain_rules_present"))
+                              "hcu_chain_rules", "hcu_chain_rules_present",
+                              "hcu_chain_players_cfg", "hcu_chain_players_count",
+                              "hcu_chain_player_color", "hcu_chain_player_team"))
                 # The parent hands the menu's field of view to the renderer from main().
                 roots.append("halo_ps2_render_set_fov_degrees")
+                # The parent's pause state tells the CE pause screen which item is focused.
+                roots.append("halo_ps2_pause_menu_set")
+                # The parent returns to the start menu once the finished match's report has been shown.
+                roots.append("game_engine_postgame_done")
             if hcu_c3:
                 # C3: the parent sound recorder binds this CE seam from hcu_main.c.
                 roots.append("halo_ps2_sound_request_bind_sink")

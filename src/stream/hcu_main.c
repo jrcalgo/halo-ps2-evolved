@@ -29,8 +29,12 @@
 #include "stream/hcu_bitmap_owner_layout.h"
 #include "stream/hcu_batch_profile.h"
 #include "stream/hcu_main_menu.h"
+#include "stream/hcu_online_menu.h"
+#include "stream/hcu_link.h"
+#include "stream/hcu_iop_handoff.h"
 #include "stream/hcu_map_table.h"
 #include "game/hcu_chain_variant.h"
+#include "game/hcu_chain_players.h"
 #include "stream/hcu_loading_screen.h"
 #include "stream/hcu_load_trace.h"
 #include "stream/hcu_spu_playback.h"
@@ -138,6 +142,10 @@ extern int hcu_chain_launch_present;
 extern unsigned hcu_chain_game_type;
 extern unsigned hcu_chain_score;
 extern short hcu_chain_players;
+/* Weak so a closure built before these buffers still links. A newer closure
+ * defines them strongly and that copy is the one CE reads. */
+hcu_chain_player_cfg hcu_chain_players_cfg[HCU_CHAIN_PLAYER_MAX] __attribute__((weak));
+unsigned hcu_chain_players_count __attribute__((weak));
 static char s_chain_scenario[256];
 #endif
 /* Opt-in C2.8 successor guest: tools/c2_profile_boot_matrix.py --successor puts
@@ -300,24 +308,69 @@ static void hcu_chain_rules_from_menu(const hcu_main_menu_variant *v, unsigned c
 	rules[HCU_RULE_RACE_TYPE] = v->race_type;
 }
 
+/* The disc ELF is the packaged one. A newer host: copy in the boot
+ * directory is used when HostFs can see it, so a relink is playable
+ * before the ISO is packed again. */
+static const char *hcu_chain_elf(const hcu_mp_map *chosen, char *host_path, size_t cap)
+{
+	const char *leaf = strrchr(chosen->elf, '\\');
+	const char *semi;
+	int fd;
+	leaf = leaf ? leaf + 1 : chosen->elf;
+	semi = strchr(leaf, ';');
+	if (!semi || (size_t)(semi - leaf) + 6 >= cap)
+		return chosen->elf;
+	memcpy(host_path, "host:", 5);
+	memcpy(host_path + 5, leaf, (size_t)(semi - leaf));
+	host_path[5 + (semi - leaf)] = '\0';
+	fd = open(host_path, O_RDONLY);
+	if (fd < 0)
+		return chosen->elf;
+	close(fd);
+	return host_path;
+}
+
+/* Weak default so the menu image links before the menu supplies per-player
+ * settings (hcu_main_menu.c defines the strong symbol): the session player
+ * count with default settings. */
+__attribute__((weak)) void hcu_main_menu_selected_players(
+	hcu_chain_player_cfg out[HCU_CHAIN_PLAYER_MAX], unsigned *count)
+{
+	const hcu_main_menu_session *session = hcu_main_menu_selected_session();
+	unsigned n = session && session->player_count ? session->player_count : 1u;
+	unsigned i;
+	if (n > HCU_CHAIN_PLAYER_MAX) n = HCU_CHAIN_PLAYER_MAX;
+	for (i = 0; i < HCU_CHAIN_PLAYER_MAX; ++i)
+		hcu_chain_player_cfg_default(&out[i]);
+	if (count) *count = n;
+}
+
 static void hcu_chain_to_gameplay(void)
 {
 	char scenario[96], game[16], score[16], players[16], widescreen[8], rules_text[80], render_profile[8], fov_text[8];
+	char online_flag[4], link_host[16], link_port[8], host_elf[48], players_text[HCU_CHAIN_PLAYER_TOKEN_MAX + 1];
+	char resume_text[48];
+	hcu_chain_player_cfg player_cfg[HCU_CHAIN_PLAYER_MAX];
+	unsigned cfg_count = 0;
 	unsigned char rules[HCU_CHAIN_RULE_BYTES];
 	const hcu_main_menu_session *session = hcu_main_menu_selected_session();
 	const hcu_mp_map *chosen;
+	const char *elf;
+	const char *token = NULL;
 	unsigned game_type = 0, game_score = 0;
 	short player_count = 1;
-	char *argv[9];
+	char *argv[14];
+	int exec_argc = 13;
 	int probe;
 	if (!hcu_ps2_menu_launch(scenario, sizeof scenario, &game_type, &game_score, &player_count))
 		return;
 	if (session->map >= HCU_MP_MAP_COUNT)
 		return;
 	chosen = &hcu_mp_maps[session->map];
-	probe = open(chosen->elf, O_RDONLY);
+	elf = hcu_chain_elf(chosen, host_elf, sizeof host_elf);
+	probe = open(elf, O_RDONLY);
 	if (probe < 0) {
-		printf("HALO_PS2_LOCAL chain-miss %s rc=%d\n", chosen->elf, probe);
+		printf("HALO_PS2_LOCAL chain-miss %s rc=%d\n", elf, probe);
 		return;
 	}
 	(void)close(probe);
@@ -332,23 +385,41 @@ static void hcu_chain_to_gameplay(void)
 		rules[HCU_RULE_GAME] = (unsigned char)game_type;
 	if (!hcu_chain_rules_format(rules, rules_text, (int)sizeof rules_text))
 		rules_text[0] = '\0';
-	argv[0] = (char *)chosen->elf;
+	argv[0] = (char *)elf;
 	argv[1] = scenario; argv[2] = game; argv[3] = score; argv[4] = players;
 	argv[5] = widescreen; argv[6] = rules_text; argv[7] = render_profile; argv[8] = fov_text;
-	printf("HALO_PS2_LOCAL chain-load %s map=%s game=%s score=%s players=%s widescreen=%s render-profile=%s fov=%s rules=%s\n",
-		chosen->elf, scenario, game, score, players, widescreen, render_profile, fov_text, rules_text);
+	snprintf(online_flag, sizeof online_flag, "%d", hcu_online_launch_pending() ? 1 : 0);
+	snprintf(link_host, sizeof link_host, "%s",
+		hcu_online_launch_host()[0] ? hcu_online_launch_host() : "192.168.1.224");
+	snprintf(link_port, sizeof link_port, "%u",
+		hcu_online_launch_port() ? hcu_online_launch_port() : HCU_LINK_PORT_DEFAULT);
+	argv[9] = online_flag; argv[10] = link_host; argv[11] = link_port;
+	resume_text[0] = '\0';
+	if (hcu_online_launch_pending()) {
+		token = hcu_online_launch_token();
+		if (token && token[0])
+			snprintf(resume_text, sizeof resume_text, "T%s", token);
+	}
+	/* Players are compacted to local index 0..n-1; the token carries player_count entries. */
+	hcu_main_menu_selected_players(player_cfg, &cfg_count);
+	if (cfg_count != (unsigned)player_count)
+		cfg_count = player_count > 0 && player_count <= (short)HCU_CHAIN_PLAYER_MAX ? (unsigned)player_count : 1u;
+	if (!hcu_chain_players_format(player_cfg, cfg_count, players_text, sizeof players_text))
+		players_text[0] = '\0';
+	argv[12] = players_text;
+	if (resume_text[0]) {
+		argv[13] = resume_text;
+		exec_argc = 14;
+	}
+	printf("HALO_PS2_LOCAL chain-load %s map=%s game=%s score=%s players=%s widescreen=%s render-profile=%s fov=%s rules=%s online=%s link=%s:%s player-cfg=%s token=%s\n",
+		elf, scenario, game, score, players, widescreen, render_profile, fov_text, rules_text,
+		online_flag, link_host, link_port, players_text, resume_text[0] ? resume_text + 1 : "");
 	fflush(stdout);
 	hcu_boot_diag_stage(HCU_BOOT_HANDOFF, 0);
-	SifInitRpc(0);
-	hcu_boot_diag_note("chain IOP reset", 0, 0, 0);
-	SifIopReset("", 0);
-	while (!SifIopSync()) {}
-	hcu_boot_diag_note("chain RPC init", 0, 0, 0);
-	SifInitRpc(0);
-	hcu_boot_diag_note("chain loadfile", 0, 0, 0);
-	SifLoadFileInit();
+	hcu_link_net_stop();
+	hcu_iop_handoff_reset();
 	hcu_boot_diag_note("chain ELF exec", 0, 0, 0);
-	LoadExecPS2(chosen->elf, 9, argv);
+	LoadExecPS2(elf, exec_argc, argv);
 	printf("HALO_PS2_FAIL chain-load returned\n");
 	hcu_boot_diag_fail(-10);
 }
@@ -640,6 +711,11 @@ typedef struct {
 
 static hcu_c2_file s_c2_package = { -1, 0 };
 static hcu_c2_file s_c2_sources[HCU_C2_IMAGE_SOURCE_COUNT];
+/* Only successfully opened entries own bridge tokens. BSS zero is a valid
+ * token, commonly owned by the streaming sound bank before profile startup. */
+static uint32_t s_c2_source_open_count;
+static int s_c2_image_open_error = -203;
+static int s_c2_open_size_mismatch;
 
 static void hcu_c2_close_image_files(void)
 {
@@ -647,11 +723,12 @@ static void hcu_c2_close_image_files(void)
 	if (s_c2_package.token >= 0) hcu_file_bridge_close(s_c2_package.token);
 	s_c2_package.token = -1;
 	s_c2_package.size = 0;
-	for (i = 0; i < HCU_C2_IMAGE_SOURCE_COUNT; ++i) {
+	for (i = 0; i < s_c2_source_open_count; ++i) {
 		if (s_c2_sources[i].token >= 0) hcu_file_bridge_close(s_c2_sources[i].token);
 		s_c2_sources[i].token = -1;
 		s_c2_sources[i].size = 0;
 	}
+	s_c2_source_open_count = 0;
 }
 
 /* Opens one generated path and refuses it unless its size is the pinned size. */
@@ -659,10 +736,16 @@ static int hcu_c2_open_file(hcu_c2_file *file, const char *path,
 	unsigned long expected_bytes)
 {
 	unsigned long size = 0;
+	s_c2_open_size_mismatch = 0;
 	file->token = hcu_file_bridge_open(path, &size);
 	file->size = 0;
-	if (file->token < 0) return 0;
+	if (file->token < 0) {
+		hcu_boot_diag_note("pin open", (unsigned)file->token, (unsigned)expected_bytes, 0);
+		return 0;
+	}
 	if (size != expected_bytes) {
+		s_c2_open_size_mismatch = 1;
+		hcu_boot_diag_note("pin size", (unsigned)size, (unsigned)expected_bytes, (unsigned)file->token);
 		hcu_file_bridge_close(file->token);
 		file->token = -1;
 		return 0;
@@ -679,6 +762,8 @@ static int hcu_c2_open_image_files(void)
 	ok = hcu_c2_open_file(&s_c2_package, HCU_C2_IMAGE_PACKAGE_PATH,
 		HCU_C2_IMAGE_PACKAGE_BYTES);
 	if (!ok) {
+		s_c2_image_open_error = -300 - 100 * s_c2_open_size_mismatch;
+		hcu_boot_diag_note("pin pkg", HCU_C2_IMAGE_PACKAGE_BYTES, 0, 0);
 		printf("[err] cannot open pinned package %s at %u bytes\n",
 			HCU_C2_IMAGE_PACKAGE_PATH, (unsigned)HCU_C2_IMAGE_PACKAGE_BYTES);
 		return 0;
@@ -687,12 +772,15 @@ static int hcu_c2_open_image_files(void)
 		ok = hcu_c2_open_file(&s_c2_sources[i], HCU_C2_IMAGE_SOURCES[i].path,
 			HCU_C2_IMAGE_SOURCES[i].bytes);
 		if (!ok) {
+			s_c2_image_open_error = -310 - (int)i - 100 * s_c2_open_size_mismatch;
+			hcu_boot_diag_note(HCU_C2_IMAGE_SOURCES[i].key, i, HCU_C2_IMAGE_SOURCES[i].bytes, 0);
 			printf("[err] cannot open pinned source map %s at %u bytes\n",
 				HCU_C2_IMAGE_SOURCES[i].path,
 				(unsigned)HCU_C2_IMAGE_SOURCES[i].bytes);
 			hcu_c2_close_image_files();
 			return 0;
 		}
+		++s_c2_source_open_count;
 	}
 	return 1;
 }
@@ -912,7 +1000,9 @@ static int hcu_c2s_compatible(void *context, const hcu_map_catalog_entry *entry,
  * fails closed unless the generated image header is built in and every input
  * opens at its pinned size. Metadata and relocation storage come from the
  * streaming map owner; the stream scratch comes from the section scratch.
- * The frame owner is not wired yet, so unload fails closed. */
+ * Failure codes: -201 residency, -202 image row, -203 file open/size,
+ * -204 owner allocation, -205 metadata decode, -206 successor split,
+ * -207 runtime validation, -208 missing generated header. */
 static int hcu_register_selected_runtime(hcu_map_service *service,
 	arena_t *owner, arena_t *scratch)
 {
@@ -923,7 +1013,7 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 			HCU_PARTITION_RESIDENCY_SLOTS, &residency_slots) != 0) {
 		printf("[err] partition %s has no residency span for the map service\n",
 			s_partition_name);
-		return 0;
+		return -201;
 	}
 	memset(s_residency_entries, 0, sizeof(s_residency_entries));
 #ifdef HALO_HCU_PROFILE_IMAGE_HEADER
@@ -935,12 +1025,12 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 		if (strcmp(s_partition_name, HCU_C2_IMAGE_ROW) != 0) {
 			printf("[err] partition %s does not match the generated image row %s\n",
 				s_partition_name, HCU_C2_IMAGE_ROW);
-			return 0;
+			return -202;
 		}
 		if (!hcu_c2_open_image_files()) {
 			printf("[err] partition %s: package or source maps are not under the asset root\n",
 				s_partition_name);
-			return 0;
+			return s_c2_image_open_error;
 		}
 		metadata_storage = arena_alloc(owner, HCU_C2_IMAGE_METADATA_STORAGE_BYTES, 16);
 		relocation_storage = arena_alloc(owner, HCU_C2_IMAGE_RELOCATION_BYTES, 16);
@@ -951,7 +1041,7 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 				(unsigned)HCU_C2_IMAGE_RELOCATION_BYTES,
 				(unsigned)HCU_C2_STREAM_SCRATCH_BYTES);
 			hcu_c2_close_image_files();
-			return 0;
+			return -204;
 		}
 		memset(&runtime, 0, sizeof(runtime));
 		runtime.package_read_at = hcu_c2_package_read_at;
@@ -959,12 +1049,15 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 		runtime.package_size = HCU_C2_IMAGE_PACKAGE_BYTES;
 		runtime.profile_id = HCU_C2_IMAGE_PROFILE_ID;
 		memcpy(runtime.package_sha256, HCU_C2_IMAGE_PACKAGE_SHA256, 32);
+#ifdef HCU_C2_IMAGE_PACKAGE_DIR_CRC32
+		hcu_asset_profile_register_directory_crc32(HCU_C2_IMAGE_PROFILE_ID, HCU_C2_IMAGE_PACKAGE_BYTES, HCU_C2_IMAGE_PACKAGE_DIR_CRC32);
+#endif
 		runtime.compatibility = hcu_c2_compatible;
 #ifdef HCU_C2_IMAGE_METADATA_LZ4
 		if (lz4_decode(HCU_C2_IMAGE_METADATA_PACKED, sizeof(HCU_C2_IMAGE_METADATA_PACKED),
 			HCU_C2_IMAGE_METADATA, sizeof(HCU_C2_IMAGE_METADATA)) != HCU_C2_IMAGE_METADATA_BYTES) {
 			hcu_c2_close_image_files();
-			return 0;
+			return -205;
 		}
 #endif
 		runtime.metadata_bytes = HCU_C2_IMAGE_METADATA;
@@ -972,9 +1065,6 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 		memcpy(runtime.metadata_sha256, HCU_C2_IMAGE_METADATA_SHA256, 32);
 		runtime.metadata_storage = metadata_storage;
 		runtime.metadata_storage_bytes = HCU_C2_IMAGE_METADATA_STORAGE_BYTES;
-#ifdef HCU_C2_IMAGE_PACKAGE_DIR_CRC32
-		hcu_asset_profile_register_directory_crc32(HCU_C2_IMAGE_PROFILE_ID, HCU_C2_IMAGE_PACKAGE_BYTES, HCU_C2_IMAGE_PACKAGE_DIR_CRC32);
-#endif
 		runtime.source_read = hcu_c2_source_read;
 		runtime.relocation_storage = relocation_storage;
 		runtime.relocation_storage_bytes = HCU_C2_IMAGE_RELOCATION_BYTES;
@@ -1002,7 +1092,7 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 			printf("[err] partition %s residency slots cannot be split across selected and successor maps\n",
 				s_partition_name);
 			hcu_c2_close_image_files();
-			return 0;
+			return -206;
 		}
 		runtime.residency_entry_capacity = residency_slots / 2u;
 		runtime.residency_arena = s_partition.residency_base;
@@ -1016,7 +1106,7 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 			printf("[err] partition %s: map service refused the profile runtime (digest, compatibility or span check)\n",
 				s_partition_name);
 			hcu_c2_close_image_files();
-			return 0;
+			return -207;
 		}
 		printf("HALO_PS2_LOCAL profile-runtime row=%s map=%s profile=%u package-bytes=%u metadata-bytes=%u metadata-storage=%u relocation-bytes=%u stream-scratch=%u residency-bytes=%u\n",
 			s_partition_name, HCU_C2_IMAGE_MAP, (unsigned)HCU_C2_IMAGE_PROFILE_ID,
@@ -1033,7 +1123,7 @@ static int hcu_register_selected_runtime(hcu_map_service *service,
 	(void)scratch;
 	printf("[err] partition %s cannot register its profile runtime: no generated image header is built into this image (define HALO_HCU_PROFILE_IMAGE_HEADER)\n",
 		s_partition_name);
-	return 0;
+	return -208;
 #endif
 }
 
@@ -1082,6 +1172,9 @@ static int hcu_register_successor_runtime(hcu_map_service *service,
 	runtime.package_size = HCU_C2_SUCC_PACKAGE_BYTES;
 	runtime.profile_id = HCU_C2_SUCC_PROFILE_ID;
 	memcpy(runtime.package_sha256, HCU_C2_SUCC_PACKAGE_SHA256, 32);
+#ifdef HCU_C2_SUCC_PACKAGE_DIR_CRC32
+	hcu_asset_profile_register_directory_crc32(HCU_C2_SUCC_PROFILE_ID, HCU_C2_SUCC_PACKAGE_BYTES, HCU_C2_SUCC_PACKAGE_DIR_CRC32);
+#endif
 	runtime.compatibility = hcu_c2s_compatible;
 	runtime.metadata_bytes = HCU_C2_SUCC_METADATA;
 	runtime.metadata_size = HCU_C2_SUCC_METADATA_BYTES;
@@ -1095,9 +1188,6 @@ static int hcu_register_successor_runtime(hcu_map_service *service,
 	runtime.stream_scratch_bytes = HCU_C2_STREAM_SCRATCH_BYTES;
 	runtime.maximum_tag_image_bytes = (uint32_t)s_partition.tag_cache_bytes;
 	runtime.renderer_drained = hcu_renderer_drained;
-#ifdef HCU_C2_SUCC_PACKAGE_DIR_CRC32
-	hcu_asset_profile_register_directory_crc32(HCU_C2_SUCC_PROFILE_ID, HCU_C2_SUCC_PACKAGE_BYTES, HCU_C2_SUCC_PACKAGE_DIR_CRC32);
-#endif
 	runtime.renderer_quiesce = hcu_renderer_quiesce;
 	runtime.renderer_quiesce_context = NULL;
 #ifdef HCU_C3_RENDER_BUILT
@@ -1420,13 +1510,13 @@ static mem_layout_v2_t *s_step8_candidate_layout;
 #endif
 
 /* The host link/guest placement gate budgets this exact worst-case padding. */
-_Static_assert(MEM_LAYOUT_V2_GUARDED_SLACK == 310u,
+_Static_assert(MEM_LAYOUT_V2_GUARDED_SLACK == 341u,
 	"update the M1 physical placement probe when guard layout changes");
 
 static const char *const s_region_names[MEM_LAYOUT_V2_REGION_COUNT] = {
 	"resident_gameplay", "current_bsp", "texture_cache",
 	"dynamic_simulation", "dma_commands", "streaming", "checkpoint",
-	"audio", "frame_scratch"
+	"audio", "frame_scratch", "online_link"
 };
 
 /* The machine owns the target mode; CE's CPU camera uses these dimensions
@@ -1661,6 +1751,12 @@ typedef struct {
 } hcu_c3_render_state;
 
 static hcu_c3_render_state s_c3r;
+/* rendered-frame counter read by the fire-test markers (players.c, weak reference); written every frame so the
+ * section survives --gc-sections. 4 bytes + one store per frame. */
+volatile unsigned hcu_debug_frames;
+/* fire-test marker counters: microseconds of CPU draw work and of vsync wait, summed over rendered frames */
+volatile unsigned long long hcu_debug_draw_cycles, hcu_debug_present_cycles;
+static uint32_t hcu_debug_render_t0;
 #if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
 volatile hcu_c3_phase_probe g_hcu_c3_phase_probe;
 volatile hcu_c3_frame_probe_ring g_hcu_c3_frame_probe_ring;
@@ -1680,15 +1776,6 @@ static void hcu_c3_frame_probe_publish(const hcu_c3_frame_probe *frame)
 	slot->frame = frame->frame;
 	slot->tick = frame->tick;
 	slot->view_count = frame->view_count;
-/* rendered-frame counter read by the fire-test markers (players.c, weak reference); written every frame so the
- * section survives --gc-sections. 4 bytes + one store per frame. */
-volatile unsigned hcu_debug_frames;
-/* fire-test marker counters: microseconds of CPU draw work and of vsync wait, summed over rendered frames */
-volatile unsigned long long hcu_debug_draw_cycles, hcu_debug_present_cycles;
-static uint32_t hcu_debug_render_t0;
-/* rendered-frame counter read by the fire-test markers (players.c, weak reference); written every frame so the
- * section survives --gc-sections. 4 bytes + one store per frame. */
-volatile unsigned hcu_debug_frames;
 	for (i = 0; i < 4u; ++i) slot->view_cycles[i] = frame->view_cycles[i];
 	slot->build_cycles = frame->build_cycles;
 	slot->gs_wait_cycles = frame->gs_wait_cycles;
@@ -2460,12 +2547,15 @@ typedef struct {
 	float fov_h_deg[HCU_RENDER_VIEWS_MAX];
 	float pitch_deg[HCU_RENDER_VIEWS_MAX];
 	uint32_t active[HCU_RENDER_VIEWS_MAX];
+	uint8_t prespawn_hold[HCU_RENDER_VIEWS_MAX];  /* this frame the view is held black before the first spawn */
 	int ever_active[HCU_RENDER_VIEWS_MAX];  /* set once a view was active on this map; never fixed again */
 	float pos[HCU_RENDER_VIEWS_MAX][3];
 	bsp_viewport vp[HCU_RENDER_VIEWS_MAX];
 	text_batch_t text[HCU_RENDER_VIEWS_MAX];
 } hcu_c3_views_state;
 
+/* Rendered frames a view may stay without a unit at the start of a map before the stand-in camera is drawn (about 6 s). */
+#define HCU_C3_PRESPAWN_HOLD_FRAMES 180u
 static hcu_c3_views_state s_c3v;
 static camera_t s_c3_last_good_cam[HCU_RENDER_VIEWS_MAX];
 static uint8_t s_c3_last_good_valid[HCU_RENDER_VIEWS_MAX];
@@ -2473,15 +2563,12 @@ static uint8_t s_c3_last_good_valid[HCU_RENDER_VIEWS_MAX];
 static int hcu_c3_views_hund(float v)
 {
 	return (int)(v >= 0.0f ? v * 100.0f + 0.5f : v * 100.0f - 0.5f);
-	uint8_t prespawn_hold[HCU_RENDER_VIEWS_MAX];  /* this frame the view is held black before the first spawn */
 }
 
 static void hcu_c3_views_begin(const halo_ps2_frame_snapshot *borrowed_snapshot)
 {
 	if (s_c3r.frames == 0u) {
 		/* The map generation lock is set by hcu_c3_snapshot_map_loaded before this map's first frame. Clearing
-/* Rendered frames a view may stay without a unit at the start of a map before the stand-in camera is drawn (about 6 s). */
-#define HCU_C3_PRESPAWN_HOLD_FRAMES 180u
 		 * it here let the previous map's bank define the generation, so its views were accepted. */
 		uint32_t have_generation = s_c3v.stats.have_generation;
 		uint32_t generation = s_c3v.stats.generation;
@@ -2571,6 +2658,7 @@ static const text_batch_t *hcu_c3_views_camera(unsigned v, camera_t *cam, const 
 	float projection_aspect = hcu_output_view_aspect(vp->w, vp->h);
 
 	s_c3v.vp[v] = *vp;
+	s_c3v.prespawn_hold[v] = 0u;
 	s_c3v.hud_lines[v] = 0;
 	s_c3v.fp_nodes[v] = 0;
 	s_c3v.fp_draws[v] = 0;
@@ -2582,9 +2670,11 @@ static const text_batch_t *hcu_c3_views_camera(unsigned v, camera_t *cam, const 
 			s_c3v.stats.refused_views++;
 			view = NULL;
 		} else {
+			if (!s_c3v.ever_active[v])
+				printf("HALO_PS2_LOCAL c3-first-view-active frame=%u view=%u unit=%u sequence=%u\n",
+					(unsigned)s_c3r.frames, v, (unsigned)view->unit_object, (unsigned)s_c3v.snap->sequence);
 			s_c3v.ever_active[v] = 1;
 			if (hcu_views_accept_generation(&s_c3v.stats, s_c3v.snap->map_generation) &&
-	s_c3v.prespawn_hold[v] = 0u;
 				hcu_views_camera_from_snapshot(view->camera.position, view->camera.forward, view->camera.up,
 					hcu_views_vertical_fov(view->camera.vertical_field_of_view), hcu_views_fov_aspect(projection_aspect),
 					view->camera.z_near, view->camera.z_far, &hc)) {
@@ -2596,9 +2686,6 @@ static const text_batch_t *hcu_c3_views_camera(unsigned v, camera_t *cam, const 
 	}
 #endif
 #if defined(HCU_C3_FRAME_SNAPSHOT)
-			if (!s_c3v.ever_active[v])
-				printf("HALO_PS2_LOCAL c3-first-view-active frame=%u view=%u unit=%u sequence=%u\n",
-					(unsigned)s_c3r.frames, v, (unsigned)view->unit_object, (unsigned)s_c3v.snap->sequence);
 	/* Unit position beside the camera position, for the spawn-cam versus conversion question. */
 	if ((s_c3r.frames == 0u || (s_c3r.frames % 30u) == 0u) && s_c3v.snap && view &&
 		view->unit_object < s_c3v.snap->object_count) {
@@ -2664,6 +2751,15 @@ static const text_batch_t *hcu_c3_views_camera(unsigned v, camera_t *cam, const 
 			s_c3v.source[v] = HCU_VIEW_CAMERA_SKIPPED;
 			s_c3v.stats.skipped_views++;
 		}
+#if defined(HCU_C3_FRAME_SNAPSHOT)
+	} else if (s_c3v.snap && s_c3r.frames < HCU_C3_PRESPAWN_HOLD_FRAMES) {
+		/* Retail shows nothing before the first spawn (the loading UI stays up until the game has ticked, main.c:6681) and
+		 * never a camera of its own: the fixed valley camera and "RESPAWNING" were a PS2-only stand-in. Draw nothing
+		 * until the view has a unit; if it never does, the stand-in returns after the hold so a stuck start stays visible. */
+		s_c3v.source[v] = HCU_VIEW_CAMERA_SKIPPED;
+		s_c3v.stats.skipped_views++;
+		s_c3v.prespawn_hold[v] = 1u;
+#endif
 	} else {
 		hcu_c3_make_camera(cam, v);
 		s_c3v.source[v] = HCU_VIEW_CAMERA_FIXED;
@@ -2677,15 +2773,6 @@ static const text_batch_t *hcu_c3_views_camera(unsigned v, camera_t *cam, const 
 		/* Not drawn: the caller skips bsp_render_view and the objects pass for this view. */
 		text_batch_clear(tb);
 		s_c3v.hud_lines[v] = 0;
-#if defined(HCU_C3_FRAME_SNAPSHOT)
-	} else if (s_c3v.snap && s_c3r.frames < HCU_C3_PRESPAWN_HOLD_FRAMES) {
-		/* Retail shows nothing before the first spawn (the loading UI stays up until the game has ticked, main.c:6681) and
-		 * never a camera of its own: the fixed valley camera and "RESPAWNING" were a PS2-only stand-in. Draw nothing
-		 * until the view has a unit; if it never does, the stand-in returns after the hold so a stuck start stays visible. */
-		s_c3v.source[v] = HCU_VIEW_CAMERA_SKIPPED;
-		s_c3v.stats.skipped_views++;
-		s_c3v.prespawn_hold[v] = 1u;
-#endif
 		s_c3v.fp_nodes[v] = 0;
 		return NULL;
 	}
@@ -3351,8 +3438,11 @@ static int hcu_c3_fail_print_due(unsigned site)
 	return 1;
 }
 
+static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (vsync wait) */
 void hcu_c3_render_tick(int tick)
 {
+	hcu_online_service_frame();
+	hcu_debug_render_t0 = timer_cycles();
 	hcu_render_layout layout;
 	bsp_viewport vp;
 	camera_t cam;
@@ -3364,13 +3454,11 @@ void hcu_c3_render_tick(int tick)
 	uint32_t view_probe_start = 0;
 	static uint32_t previous_probe_start;
 	uint32_t current_probe_start = timer_cycles();
-static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (vsync wait) */
 	uint32_t views_skipped = 0;
 	frame_probe.frame_interval_cycles = previous_probe_start ? current_probe_start - previous_probe_start : 0u;
 	previous_probe_start = current_probe_start;
 	#endif
 	/* C3 timing is compile-time gated. COP0 Count
-	hcu_debug_render_t0 = timer_cycles();
 	 * runs at EE_CLOCK_HZ (294.912 MHz), so each cycle is ~3.39 ns; timer_ms()
 	 * converts deltas and the unsigned subtraction handles counter wrap. */
 #if HCU_C3_TIMING_ENABLED
@@ -3379,7 +3467,8 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	u32 c3_video_wait_t0, c3_video_wait_t1, c3_present_t0, c3_present_t1;
 	u32 c3_submit_t0, c3_submit_t1;
 #endif
-#if HCU_C3_TIMING_LOG_ENABLED || (defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE)
+#if HCU_C3_TIMING_LOG_ENABLED || (defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE) || \
+	(defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE)
 	hcu_bitmap_dispatch_counters c3_hud_before = s_c3_bitmap_dispatch.counters;
 #endif
 #if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
@@ -3419,6 +3508,7 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 		hcu_c3_bitmap_print_tick(tick);
 		return;
 	}
+	hcu_views_set_window_count(hcu_c3_view_count());
 	if (hcu_render_layout_compute(hcu_c3_view_count(), VIDEO_WIDTH, VIDEO_HEIGHT, &layout) != 0 ||
 		hcu_render_frame_begin(&s_c3r.state, hcu_c3_view_count()) != 0 ||
 		bsp_render_frame_begin(s_c3r.frames) != 0) {
@@ -3433,7 +3523,6 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 #endif
 #if HCU_C3_TIMING_ENABLED
 	c3_view_t0 = timer_cycles();
-	hcu_views_set_window_count(hcu_c3_view_count());
 #endif
 	/* C3:objects begin */
 	frame_snapshot = hcu_c3_objects_frame_begin();
@@ -3443,6 +3532,13 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	 * resources before any bank reader is acquired. */
 	hcu_c3_views_begin(frame_snapshot);
 	/* C3:views end */
+	if (layout.clear.w > 0) {
+		/* Split screen: black first, so the bar between the windows stays black (CE's thin window border). */
+		memset(&vp, 0, sizeof vp);
+		vp.x = layout.clear.x; vp.y = layout.clear.y; vp.w = layout.clear.w; vp.h = layout.clear.h;
+		vp.clear = 1;
+		(void)bsp_render_view(NULL, NULL, &vp);
+	}
 	for (v = 0; v < layout.view_count; ++v) {
 		#if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
 		view_probe_start = timer_cycles();
@@ -3501,12 +3597,6 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	/* C3:views begin */
 	hcu_c3_views_end(layout.view_count);
 	/* C3:views end */
-	if (layout.clear.w > 0) {
-		memset(&vp, 0, sizeof vp);
-		vp.x = layout.clear.x; vp.y = layout.clear.y; vp.w = layout.clear.w; vp.h = layout.clear.h;
-		vp.clear = 1; vp.clear_rgb[0] = 16; vp.clear_rgb[1] = 16; vp.clear_rgb[2] = 24;
-		(void)bsp_render_view(NULL, NULL, &vp);
-	}
 	#if HCU_C3_TIMING_ENABLED
 	c3_view_t1 = timer_cycles();
 	c3_wait_t0 = timer_cycles();
@@ -3525,8 +3615,10 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	{
 		/* video_present sleeps until the vertical sync: that is idle time, not work. */
 		const uint32_t present_begin = timer_cycles();
+		hcu_debug_draw_cycles += present_begin - hcu_debug_render_t0;
 		video_present(&s_hcu_video);
 		s_gov_present_cycles = timer_cycles() - present_begin;
+		hcu_debug_present_cycles += s_gov_present_cycles;
 	}
 	#if HCU_C3_TIMING_ENABLED
 	c3_present_t1 = timer_cycles();
@@ -3540,13 +3632,15 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	}
 #if defined(HCU_C3_OBJECTS)
 	{
+		/* The frame-time governor is fed the time the CPU spent on the frame, not the flip interval: at a 30 Hz lock
+		 * the interval is 33.3 ms whether the frame took 12 ms or 33, so it could not tell a frame with headroom from
+		 * one at its limit. Work is the interval minus the sleep in video_present. */
 		static uint32_t lod_prev;
 		uint32_t lod_now = timer_cycles();
 		float lod_ms = lod_prev ? timer_ms(lod_prev, lod_now) - timer_ms(0, s_gov_present_cycles) : 16.0f;
-		hcu_debug_draw_cycles += present_begin - hcu_debug_render_t0;
 		lod_prev = lod_now;
+		if (lod_ms < 1.0f) lod_ms = 1.0f;
 		hcu_render_objects_lod_tick(lod_ms);
-		hcu_debug_present_cycles += s_gov_present_cycles;
 	}
 #endif
 	#if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
@@ -3557,14 +3651,10 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 		#endif
 		uint32_t probe_end_cycles = timer_cycles();
 		bsp_render_phase_timing_get(&phase_probe);
-		/* The frame-time governor is fed the time the CPU spent on the frame, not the flip interval: at a 30 Hz lock
-		 * the interval is 33.3 ms whether the frame took 12 ms or 33, so it could not tell a frame with headroom from
-		 * one at its limit. Work is the interval minus the sleep in video_present. */
 		hcu_c3_phase_probe_publish(&phase_probe);
 		#if defined(HCU_C3_OBJECTS)
 		hcu_render_objects_residency_stats(&residency);
 		#endif
-		if (lod_ms < 1.0f) lod_ms = 1.0f;
 		frame_probe.frame = s_c3r.frames;
 		frame_probe.tick = (uint32_t)tick;
 		frame_probe.view_count = layout.view_count;
@@ -3724,6 +3814,13 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 				(unsigned)spike_res.loads, (unsigned)spike_res.pool_used, (unsigned)spike_res.pool_bytes,
 				(unsigned)spike_spu.page_ins, (unsigned)s_lag_fp_weapon[0], (unsigned)s_lag_fp_weapon[1],
 				(unsigned)(s_c3v.snap ? s_c3v.snap->object_count : 0u));
+			printf("HALO_PS2_LOCAL pickup-spike-phases frame=%u vis-ms=%.2f clipgrp-ms=%.2f mat-ms=%.2f sky-ms=%.2f world-ms=%.2f hud-inline-ms=%.2f overlay-ms=%.2f other-ms=%.2f close-ms=%.2f submit-hook-ms=%.2f\n",
+				(unsigned)s_c3r.frames, timer_ms(0, spike_phases.view_visibility_cycles),
+				timer_ms(0, spike_phases.view_clip_group_cycles), timer_ms(0, spike_phases.view_material_group_sort_cycles),
+				timer_ms(0, spike_phases.view_sky_cycles), timer_ms(0, spike_phases.view_world_emit_cycles),
+				timer_ms(0, spike_phases.view_inline_hud_cycles), timer_ms(0, spike_phases.view_overlay_cycles),
+				timer_ms(0, spike_phases.view_other_cycles), timer_ms(0, spike_phases.close_frame_cycles),
+				timer_ms(0, spike_phases.submit_hook_cycles));
 		}
 		if ((s_c3r.frames % 30u) == 0u) {
 			printf("HALO_PS2_LOCAL pickup-window frame=%u worst-ms=%.2f worst-frame=%u fp0=%u\n",
@@ -3747,6 +3844,7 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 	hcu_c3_bitmap_print_tick(tick);
 	/* C3:bitmap end */
 	s_c3r.frames++;
+	hcu_debug_frames = (unsigned)s_c3r.frames;
 	if (s_c3r.frames == 1) hcu_boot_diag_stage(HCU_BOOT_FRAME, 0);
 	#if HCU_C3_TIMING_LOG_ENABLED
 	if (s_c3r.frames == 1u || (s_c3r.frames % 30u) == 0u) {
@@ -3775,7 +3873,6 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 					r0->vertices[3].x, r0->vertices[3].y, r0->vertices[3].u, r0->vertices[3].v,
 					(unsigned)r0->vertices[0].color);
 			}
-	hcu_debug_frames = (unsigned)s_c3r.frames;
 			for (di = 0; di < dq->count && di < 40u; ++di)
 				printf("HALO_PS2_LOCAL dq-req i=%u tag=%d bm=%u v=%d x=%.1f y=%.1f x2=%.1f y2=%.1f blend=%d\n",
 					(unsigned)di, (int)dq->requests[di].bitmap_tag_index, (unsigned)dq->requests[di].bitmap_index,
@@ -4241,6 +4338,7 @@ void hcu_c3_scheduler_progress(unsigned completed_ticks, unsigned game_ticks,
 	last_dropped_ticks = dropped_ticks;
 	last_render_frames = s_c3r.frames;
 	if (interval_completed_ticks >= 30u) {
+		extern long effects_cosmetic_level(void); /* port: cosmetic governor, effects.c */
 		float wall_ms = interval_wall_ms;
 		float sim_hz = wall_ms > 0.0f ? (float)interval_completed_ticks * 1000.0f / wall_ms : 0.0f;
 		float game_hz = wall_ms > 0.0f ? (float)interval_game_ticks * 1000.0f / wall_ms : 0.0f;
@@ -4269,7 +4367,6 @@ void hcu_c3_render_map_release(void)
 	bsp_render_frame_counters fc;
 	int world_rc = -99;
 	uint32_t readers_before, readers_after;
-		extern long effects_cosmetic_level(void); /* port: cosmetic governor, effects.c */
 	if (!s_c3r.media.loaded && !s_c3r.world.bound) {
 		/* No BSP media is installed, but bitmap work can still have used the
 		 * parent frame hooks. Retire the DMA/fence boundary before detaching them. */
@@ -4541,14 +4638,14 @@ static int hcu_step8_mp_candidate_recarve(mem_layout_v2_t *layout)
 	arena_t *bsp = mem_layout_v2_get(layout, MEM_LAYOUT_V2_CURRENT_BSP);
 	arena_t *texture = mem_layout_v2_get(layout, MEM_LAYOUT_V2_TEXTURE_CACHE);
 	const size_t map_bytes = 6470832u;
-	/* Budget v6 texture_cache is 6815744; the candidate still borrows 179376 from it. */
-	const size_t texture_bytes = 6636368u;
+	/* Budget v9 texture_cache is 7864320; the candidate still borrows 179376 from it. */
+	const size_t texture_bytes = 7684944u;
 	uint8_t *combined_end;
 	if (!bsp || !texture || !bsp->base || !texture->base ||
-		bsp->cap != 6291456u || texture->cap != 6815744u ||
+		bsp->cap != 6291456u || texture->cap != 7864320u ||
 		((uintptr_t)bsp->base & 15u) ||
 		texture->base != layout->guards[2] + MEM_LAYOUT_V2_GUARD_BYTES ||
-		map_bytes + texture_bytes != 13107200u)
+		map_bytes + texture_bytes != 14155776u)
 		return -1;
 	combined_end = bsp->base + map_bytes + texture_bytes;
 	if (combined_end > texture->base + texture->cap - MEM_LAYOUT_V2_GUARD_BYTES ||
@@ -4618,6 +4715,7 @@ static void hcu_chain_capture_args(int argc, char **argv)
 
 	hcu_chain_launch_present = 0;
 	hcu_chain_rules_present = 0;
+	hcu_chain_players_count = 0;
 	s_chain_scenario[0] = '\0';
 	if (argc < 5 || !argv)
 		return;
@@ -4650,8 +4748,32 @@ static void hcu_chain_capture_args(int argc, char **argv)
 				if (end != argv[j] && *end == '\0' && parsed_fov >= 60ul && parsed_fov <= 120ul)
 					s_hcu_fov_degrees = (unsigned)parsed_fov;
 			}
+			if (j == i + 8) {
+				unsigned long parsed_online = strtoul(argv[j], &end, 10);
+				if (end != argv[j] && *end == '\0')
+					hcu_chain_online = parsed_online != 0;
+			}
+			if (j == i + 9 && argv[j][0]) {
+				strncpy(hcu_chain_link_host, argv[j], sizeof hcu_chain_link_host - 1);
+				hcu_chain_link_host[sizeof hcu_chain_link_host - 1] = '\0';
+			}
+			if (j == i + 10) {
+				unsigned long parsed_port = strtoul(argv[j], &end, 10);
+				if (end != argv[j] && *end == '\0' && parsed_port <= 65535ul)
+					hcu_chain_link_port = (unsigned)parsed_port;
+			}
+			if (argv[j][0] == 'T' && argv[j][1]) {
+				hcu_link_set_resume(argv[j] + 1);
+				continue;
+			}
 			if (hcu_chain_rules_parse(argv[j], hcu_chain_rules)) {
 				hcu_chain_rules_present = 1;
+				continue;
+			}
+			if (argv[j][0] == 'P') {
+				unsigned parsed_players = hcu_chain_players_parse(argv[j], hcu_chain_players_cfg);
+				if (parsed_players)
+					hcu_chain_players_count = parsed_players;
 				continue;
 			}
 		}
@@ -4666,9 +4788,11 @@ static void hcu_chain_capture_args(int argc, char **argv)
 		if (s_hcu_video_ready)
 			video_set_render_profile(&s_hcu_video, s_hcu_render_profile);
 		hcu_chain_launch_present = 1;
-		printf("HALO_PS2_LOCAL chain-args map=%s game=%u score=%u players=%ld widescreen=%u render-profile=%lu rules=%d\n",
+		printf("HALO_PS2_LOCAL chain-args map=%s game=%u score=%u players=%ld widescreen=%u render-profile=%lu rules=%d online=%d link=%s:%u players-cfg=%u token=%s\n",
 			s_chain_scenario, (unsigned)game, (unsigned)score, players,
-			(unsigned)s_hcu_widescreen, render_profile, hcu_chain_rules_present);
+			(unsigned)s_hcu_widescreen, render_profile, hcu_chain_rules_present,
+			hcu_chain_online, hcu_chain_link_host, hcu_chain_link_port, hcu_chain_players_count,
+			hcu_link_resume());
 		return;
 	}
 }
@@ -4707,9 +4831,6 @@ int main(int argc, char **argv)
 	hcu_chain_capture_args(argc, argv);
 	if (s_hcu_widescreen)
 		printf("HALO_PS2_LOCAL fov-default degrees=%u widescreen=anamorphic\n", s_hcu_fov_degrees);
-#else
-	(void)argc;
-	(void)argv;
 #endif
 
 	setbuf(stdout, NULL);
@@ -4727,7 +4848,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	resident_static_bytes = (size_t)((uintptr_t)&_end - (uintptr_t)&_fbss);
-	if (resident_static_bytes > 6815744u) {
+	if (resident_static_bytes > 7471104u) {
 		printf("[err] ELF NOBITS exceeds resident_gameplay\n");
 		hcu_boot_diag_fail_reason(-1, "ELF NOBITS exceeds resident_gameplay");
 		return 1;
@@ -4891,6 +5012,11 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("HALO_PS2_LOCAL storage-boot-ready\n");
+	/* Before the menu audio client starts. Cross on LINK only connects. */
+	if (hcu_link_net_prepare() != 0)
+		printf("HALO_PS2_LOCAL link-net prepare-failed\n");
+	if (hcu_chain_online)
+		(void)hcu_link_net_start(hcu_chain_link_host, hcu_chain_link_port);
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY
 	hcu_opl_diag_telemetry_init();
 #endif
@@ -5117,13 +5243,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	/* A qualified row must register its runtime or boot stops here. */
-	if (hcu_register_selected_runtime(&s_map_service, &map_owner_storage,
-		&render_section_scratch) != 1) {
-		hcu_render_snapshot_unbind();
-		physical_memory_free();
-		__real_free(backing);
-		hcu_boot_diag_fail(-1);
-		return 1;
+	{
+		int registration = hcu_register_selected_runtime(&s_map_service,
+			&map_owner_storage, &render_section_scratch);
+		if (registration != 1) {
+			hcu_render_snapshot_unbind();
+			physical_memory_free();
+			__real_free(backing);
+			hcu_boot_diag_fail(registration);
+			return 1;
+		}
 	}
 #ifdef HCU_C2_SUCCESSOR_BUILT
 	s_c2s_owner_arena = &map_owner_storage;
@@ -5136,6 +5265,15 @@ int main(int argc, char **argv)
 		return 1;
 	}
 #endif
+	/* What the map-owner arena has left after the runtime registered holds the HUD chunk cache (production gameplay
+	 * allocates nothing further from it), so a weapon pickup finds its HUD bitmaps in RAM instead of on the disc. */
+	{
+		size_t room = arena_free(&map_owner_storage);
+		room = room > 16384u ? (room - 16384u) & ~(size_t)15u : 0u;
+		if (room > 917504u) room = 917504u;
+		hcu_bitmap_chunk_cache_bind(room ? arena_alloc(&map_owner_storage, room, 16u) : NULL, (uint32_t)room);
+		printf("HALO_PS2_LOCAL hud-chunk-cache bound bytes=%u\n", (unsigned)room);
+	}
 	/* Per-cycle telemetry at each map boundary. NULL hook costs nothing. */
 	(void)hcu_map_service_set_boundary_hook(&s_map_service,
 		hcu_map_boundary_report, NULL);
@@ -5161,15 +5299,6 @@ int main(int argc, char **argv)
 	/* Legacy bootstrap map storage is released only after the renderer fence
 	 * has retired. Without this gate the unload path would free live GS/DMA
 	 * readers. */
-	/* What the map-owner arena has left after the runtime registered holds the HUD chunk cache (production gameplay
-	 * allocates nothing further from it), so a weapon pickup finds its HUD bitmaps in RAM instead of on the disc. */
-	{
-		size_t room = arena_free(&map_owner_storage);
-		room = room > 16384u ? (room - 16384u) & ~(size_t)15u : 0u;
-		if (room > 917504u) room = 917504u;
-		hcu_bitmap_chunk_cache_bind(room ? arena_alloc(&map_owner_storage, room, 16u) : NULL, (uint32_t)room);
-		printf("HALO_PS2_LOCAL hud-chunk-cache bound bytes=%u\n", (unsigned)room);
-	}
 	if (!s_partition_selected &&
 		!hcu_map_service_set_legacy_renderer_drained(&s_map_service,
 			hcu_renderer_drained, NULL)) {

@@ -1,0 +1,152 @@
+/* Cable between the PS2 and the server directory on the LAN. The directory
+ * reads the public game list. The console does not. */
+#ifndef HCU_LINK_H
+#define HCU_LINK_H
+
+#include <stdint.h>
+
+#define HCU_LINK_VERSION 2
+#define HCU_LINK_DATATYPE 0x48u
+#define HCU_LINK_HEADER_SIZE 8
+#define HCU_LINK_PAYLOAD_MAX 4096
+#define HCU_LINK_PACKET_MAX (HCU_LINK_HEADER_SIZE + HCU_LINK_PAYLOAD_MAX)
+#define HCU_LINK_GAMES_MAX 32
+#define HCU_LINK_PORT_DEFAULT 6467u
+
+enum hcu_link_type {
+	HCU_LINK_HELLO = 1,
+	HCU_LINK_INPUT = 2,
+	HCU_LINK_LIST = 3,
+	HCU_LINK_JOIN = 4,
+	HCU_LINK_HOST = 5,
+	HCU_LINK_LEAVE = 6,
+	HCU_LINK_CONTROL = 7,
+	HCU_LINK_NAME = 8,
+	HCU_LINK_WELCOME = 64,
+	HCU_LINK_STATUS = 65,
+	HCU_LINK_GAMES = 66,
+	HCU_LINK_LOAD = 67,
+	HCU_LINK_FRAME = 68,
+	HCU_LINK_ENDED = 69,
+	HCU_LINK_OBJECTS = 70,
+	HCU_LINK_FRAME_END = 71,
+	HCU_LINK_SCORES = 73
+};
+
+enum hcu_link_state {
+	HCU_LINK_IDLE = 0,
+	HCU_LINK_WAITING = 1,
+	HCU_LINK_CONNECTED = 2
+};
+
+enum hcu_link_kind {
+	HCU_LINK_KIND_LAN = 0,
+	HCU_LINK_KIND_CHUPA = 1,
+	HCU_LINK_KIND_OPENCE = 2,
+	HCU_LINK_KIND_EITHER = 3,
+	HCU_LINK_KIND_UNKNOWN = 255
+};
+
+typedef struct hcu_link_game {
+	uint32_t id;
+	uint8_t players, most, kind;
+	char name[32];
+	char map[32];
+	char game_type[24];
+} hcu_link_game;
+
+typedef struct hcu_link_control {
+	uint32_t tick;
+	uint8_t local_player;
+	uint32_t flags;
+	float yaw, pitch, throttle_i, throttle_j, trigger;
+	int8_t weapon, grenade, zoom;
+} hcu_link_control;
+
+typedef struct hcu_link_self {
+	uint32_t serial;
+	uint32_t applied_tick;
+	int alive;
+	int in_vehicle;
+	float x, y, z;
+	float vx, vy, vz;
+	float yaw, pitch;
+	float health, shields;
+} hcu_link_self;
+
+int hcu_link_encode(uint8_t *dst, int cap, int type, const uint8_t *payload,
+	int payload_len, uint16_t sequence);
+int hcu_link_decode(const uint8_t *packet, int size, int *type,
+	const uint8_t **payload, int *payload_len, uint16_t *sequence);
+
+int hcu_link_usb_wrap(uint8_t *dst, int cap, const uint8_t *h6, int h6_len);
+/* Pull one UNFLoader datagram out of a stream buffer. Returns the H6 size,
+ * or 0 if a whole packet is not yet available, or -1 if the header is junk. */
+int hcu_link_usb_pull(uint8_t *buf, int *len, uint8_t *h6, int h6_cap);
+
+int hcu_link_put_string(uint8_t *dst, int cap, const char *text);
+int hcu_link_encode_hello(uint8_t *dst, int cap, const char *build, uint16_t seq);
+int hcu_link_encode_input(uint8_t *dst, int cap, uint32_t frame, uint16_t seq);
+int hcu_link_encode_list(uint8_t *dst, int cap, uint16_t seq);
+int hcu_link_encode_join(uint8_t *dst, int cap, uint32_t id, uint16_t seq);
+int hcu_link_encode_leave(uint8_t *dst, int cap, uint16_t seq);
+int hcu_link_encode_name(uint8_t *dst, int cap, const char *name, uint16_t seq);
+int hcu_link_encode_control(uint8_t *dst, int cap, const hcu_link_control *control,
+	uint16_t seq);
+
+const char *hcu_link_kind_label(int kind);
+int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, int cap);
+int hcu_link_parse_load(const uint8_t *payload, int len, char *map, int map_cap,
+	int *teams, int *team, char *token, int token_cap);
+int hcu_link_parse_self(const uint8_t *payload, int len, hcu_link_self *self,
+	float *health, float *shields);
+
+void hcu_link_reset(void);
+void hcu_link_set_status(const char *text);
+enum hcu_link_state hcu_link_state(void);
+const char *hcu_link_status(void);
+int hcu_link_games(const hcu_link_game **games);
+int hcu_link_take_load(char *map, int map_cap, int *teams, int *team);
+const char *hcu_link_load_token(void);
+int hcu_link_latest_self(hcu_link_self *self);
+int hcu_link_in_lobby(void);
+/* Session scoreboard. marks bits stick across packets in one connection:
+ * 1 both players at zero, 2 the other player scored, 4 that player left. */
+int hcu_link_score_count(void);
+int hcu_link_score_marks(void);
+int hcu_link_score_at(int index, char *name, int cap, int *score, int *local_player);
+int hcu_link_score_pose(int index, float *x, float *y, float *z);
+void hcu_link_set_resume(const char *token);
+const char *hcu_link_resume(void);
+
+/* Feed one decoded H6 packet from the Link. Version other than 2 drops the session
+ * back to waiting. Returns 0 on accept, -1 on a bad header version. */
+int hcu_link_ingest(int type, const uint8_t *payload, int len);
+
+void hcu_link_queue_hello(const char *build);
+void hcu_link_queue_list(void);
+void hcu_link_queue_join(uint32_t id);
+void hcu_link_queue_leave(void);
+void hcu_link_queue_name(const char *name);
+void hcu_link_queue_input(uint32_t frame);
+void hcu_link_queue_control(const hcu_link_control *control);
+/* Copy the next outbound H6 packet. Returns its size, or 0. */
+int hcu_link_take_outbound(uint8_t *dst, int cap);
+
+int hcu_link_net_prepare(void);
+int hcu_link_net_start(const char *host, unsigned port);
+/* Close the socket and leave DEV9, NETMAN, SMAP and lwIP resident. */
+void hcu_link_net_disconnect(void);
+/* Socket plus lwIP. Used immediately before the LoadExec IOP reset. */
+void hcu_link_net_stop(void);
+int hcu_link_net_failed(void);
+void hcu_link_net_pump(void);
+void hcu_online_service_frame(void);
+void hcu_online_set_paused(int paused);
+
+/* Set by the gameplay ELF's chain argv. The menu launch writes them too. */
+extern int hcu_chain_online;
+extern char hcu_chain_link_host[16];
+extern unsigned hcu_chain_link_port;
+
+#endif

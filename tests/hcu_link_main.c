@@ -1,0 +1,159 @@
+#include "stream/hcu_link.h"
+#include "stream/hcu_online_predict.h"
+
+#include <stdio.h>
+#include <string.h>
+
+static int fail(int code)
+{
+	printf("link-fail %d\n", code);
+	return code;
+}
+
+static int test_games_kinds(void)
+{
+	uint8_t payload[96];
+	hcu_link_game games[4];
+	int at, n;
+	memset(payload, 0, sizeof payload);
+	payload[0] = 1;
+	payload[1] = 0; payload[2] = 0; payload[3] = 0; payload[4] = 4;
+	payload[5] = 3; payload[6] = 16;
+	at = 7;
+	at += hcu_link_put_string(payload + at, (int)sizeof payload - at, "LOCAL");
+	at += hcu_link_put_string(payload + at, (int)sizeof payload - at, "bloodgulch");
+	at += hcu_link_put_string(payload + at, (int)sizeof payload - at, "slayer");
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || games[0].id != 4 || games[0].kind != HCU_LINK_KIND_UNKNOWN) return 1;
+	if (strcmp(games[0].map, "bloodgulch") != 0) return 2;
+	payload[at++] = HCU_LINK_KIND_CHUPA;
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || games[0].kind != HCU_LINK_KIND_CHUPA) return 3;
+	if (strcmp(hcu_link_kind_label(games[0].kind), "CHUPA") != 0) return 4;
+	return 0;
+}
+
+static int test_version_and_usb(void)
+{
+	uint8_t h6[64], wrapped[96], pulled[64], stream[128];
+	int n, type = 0, len = 0, pulled_n, stream_len;
+	const uint8_t *payload = NULL;
+	n = hcu_link_encode_hello(h6, (int)sizeof h6, "ps2", 0);
+	if (n < 8 || h6[2] != 2) return 10;
+	h6[2] = 1;
+	if (hcu_link_decode(h6, n, &type, &payload, &len, NULL) != -2) return 11;
+	h6[2] = 2;
+	n = hcu_link_usb_wrap(wrapped, (int)sizeof wrapped, h6, n);
+	if (n < 0) return 12;
+	memcpy(stream, wrapped, (size_t)n);
+	stream_len = n;
+	pulled_n = hcu_link_usb_pull(stream, &stream_len, pulled, (int)sizeof pulled);
+	if (pulled_n < 8 || stream_len != 0) return 13;
+	if (hcu_link_decode(pulled, pulled_n, &type, &payload, &len, NULL) != 0 || type != HCU_LINK_HELLO)
+		return 14;
+	return 0;
+}
+
+static int test_control_and_frame(void)
+{
+	hcu_link_control control;
+	hcu_link_self self;
+	uint8_t packet[64];
+	uint8_t frame[128];
+	int n, type = 0, len = 0;
+	const uint8_t *payload = NULL;
+	float health = 0.f, shields = 0.f;
+	memset(&control, 0, sizeof control);
+	control.tick = 9;
+	control.yaw = 1.f;
+	control.weapon = -1;
+	control.grenade = -1;
+	control.zoom = -1;
+	n = hcu_link_encode_control(packet, (int)sizeof packet, &control, 3);
+	if (hcu_link_decode(packet, n, &type, &payload, &len, NULL) != 0 || type != HCU_LINK_CONTROL || len != 32)
+		return 20;
+	memset(frame, 0, sizeof frame);
+	frame[4] = 1;
+	frame[37] = 255;
+	frame[52] = 1;
+	if (hcu_link_parse_self(frame, 88, &self, &health, &shields) != 0)
+		return 21;
+	if (!self.alive || health < 0.99f) return 22;
+	return 0;
+}
+
+static int test_correction(void)
+{
+	hcu_online_body body;
+	hcu_link_self self;
+	memset(&self, 0, sizeof self);
+	hcu_online_body_reset(&body);
+	body.x = 0.f;
+	hcu_online_body_record(&body, 1);
+	self.alive = 1;
+	self.serial = 1;
+	self.applied_tick = 1;
+	self.x = 0.1f;
+	if (hcu_online_body_correct(&body, &self) != 0) return 30;
+	if (body.x < 0.03f || body.x > 0.04f) return 31;
+	self.serial = 2;
+	self.x = body.x + 10.f;
+	self.applied_tick = 1;
+	body.history_x[1] = body.x;
+	body.history_tick[1] = 1;
+	if (hcu_online_body_correct(&body, &self) != 1) return 32;
+	if (body.x < self.x - 0.01f) return 33;
+	if (hcu_online_remote_accepted(63) != 1 || hcu_online_remote_accepted(64) != 0) return 34;
+	return 0;
+}
+
+static int test_scores_and_resume(void)
+{
+	uint8_t payload[128];
+	uint8_t packet[160];
+	int at, n, type = 0, len = 0, score = 0, local = 0;
+	const uint8_t *body = NULL;
+	char name[32];
+	hcu_link_reset();
+	hcu_link_set_resume("hcu1007");
+	hcu_link_queue_hello("ps2");
+	n = hcu_link_take_outbound(packet, (int)sizeof packet);
+	if (n < 8 || hcu_link_decode(packet, n, &type, &body, &len, NULL) != 0 || type != HCU_LINK_HELLO)
+		return 40;
+	if (!body || len < 13 || memcmp(body + 1, "\x03" "ps2", 4) != 0)
+		return 41;
+	if (memcmp(body + 5, "\x07" "hcu1007", 8) != 0)
+		return 42;
+	payload[0] = 2;
+	at = 1;
+	at += hcu_link_put_string(payload + at, (int)sizeof payload - at, "ACE");
+	payload[at++] = 0; payload[at++] = 0; payload[at++] = 0; payload[at++] = 0;
+	payload[at++] = 0; payload[at++] = 0;
+	memset(payload + at, 0, 12);
+	at += 12;
+	at += hcu_link_put_string(payload + at, (int)sizeof payload - at, "PS2");
+	payload[at++] = 0; payload[at++] = 0; payload[at++] = 0; payload[at++] = 0;
+	payload[at++] = 0; payload[at++] = 1;
+	memset(payload + at, 0, 12);
+	at += 12;
+	if (hcu_link_ingest(HCU_LINK_WELCOME, (const uint8_t *)"\x02", 1)) return 43;
+	if (hcu_link_ingest(HCU_LINK_SCORES, payload, at)) return 44;
+	if (hcu_link_score_count() != 2 || (hcu_link_score_marks() & 1) == 0) return 45;
+	if (!hcu_link_score_at(0, name, (int)sizeof name, &score, &local) ||
+		strcmp(name, "ACE") != 0 || score != 0) return 46;
+	if (!hcu_link_score_at(1, name, (int)sizeof name, &score, &local) ||
+		strcmp(name, "PS2") != 0 || !local) return 47;
+	return 0;
+}
+
+int main(void)
+{
+	int code;
+	if ((code = test_games_kinds())) return fail(code);
+	if ((code = test_version_and_usb())) return fail(code);
+	if ((code = test_control_and_frame())) return fail(code);
+	if ((code = test_correction())) return fail(code);
+	if ((code = test_scores_and_resume())) return fail(code);
+	printf("link-ok\n");
+	return 0;
+}

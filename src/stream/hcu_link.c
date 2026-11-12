@@ -1,0 +1,674 @@
+#include "stream/hcu_link.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define HCU_LINK_SCORE_MAX 16
+
+typedef struct hcu_link_score {
+	char name[32];
+	int32_t score;
+	uint8_t team;
+	uint8_t local;
+	float x, y, z;
+} hcu_link_score;
+
+int hcu_chain_online;
+char hcu_chain_link_host[16];
+unsigned hcu_chain_link_port = HCU_LINK_PORT_DEFAULT;
+
+static enum hcu_link_state s_state = HCU_LINK_IDLE;
+static char s_status[96];
+static hcu_link_game s_games[HCU_LINK_GAMES_MAX];
+static int s_game_count;
+static int s_load_pending;
+static char s_load_map[32];
+static char s_load_mode[24];
+static char s_load_token[40];
+static char s_resume[40];
+static int s_load_teams, s_load_team;
+static hcu_link_score s_scores[HCU_LINK_SCORE_MAX];
+static int s_score_count;
+static int s_scores_valid;
+static int s_score_marks;
+static hcu_link_self s_self;
+static int s_self_valid;
+static int s_lobby;
+static uint16_t s_tx_seq;
+static uint8_t s_out[8][HCU_LINK_PACKET_MAX];
+static int s_out_len[8];
+static int s_out_head, s_out_tail, s_out_count;
+
+static uint16_t rd_u16(const uint8_t *p)
+{
+	return (uint16_t)((p[0] << 8) | p[1]);
+}
+
+static uint32_t rd_u32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+		((uint32_t)p[2] << 8) | p[3];
+}
+
+static void wr_u16(uint8_t *p, unsigned v)
+{
+	p[0] = (uint8_t)(v >> 8);
+	p[1] = (uint8_t)v;
+}
+
+static void wr_u32(uint8_t *p, uint32_t v)
+{
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+static float rd_f32(const uint8_t *p)
+{
+	uint32_t u = rd_u32(p);
+	float v;
+	memcpy(&v, &u, 4);
+	return v;
+}
+
+static void wr_f32(uint8_t *p, float v)
+{
+	uint32_t u;
+	memcpy(&u, &v, 4);
+	wr_u32(p, u);
+}
+
+static int rd_str(const uint8_t *p, int len, int *used, char *dst, int dst_cap, int lower)
+{
+	int n, i, keep;
+	if (len < 1) return -1;
+	n = p[0];
+	if (n > len - 1) return -1;
+	keep = n;
+	if (keep >= dst_cap) keep = dst_cap - 1;
+	for (i = 0; i < keep; ++i) {
+		unsigned char c = p[1 + i];
+		if (c >= 'A' && c <= 'Z' && lower) c = (unsigned char)(c - 'A' + 'a');
+		else if (c >= 'a' && c <= 'z' && !lower) c = (unsigned char)(c - 'a' + 'A');
+		if (c < 0x20 || c > 0x7e) c = '?';
+		dst[i] = (char)c;
+	}
+	dst[keep] = '\0';
+	*used = 1 + n;
+	return 0;
+}
+
+int hcu_link_put_string(uint8_t *dst, int cap, const char *text)
+{
+	int n = 0;
+	if (!dst || cap < 1) return -1;
+	if (text) {
+		while (text[n] && n < 255) ++n;
+	}
+	if (cap < 1 + n) return -1;
+	dst[0] = (uint8_t)n;
+	if (n) memcpy(dst + 1, text, (size_t)n);
+	return 1 + n;
+}
+
+int hcu_link_encode(uint8_t *dst, int cap, int type, const uint8_t *payload,
+	int payload_len, uint16_t sequence)
+{
+	if (!dst || payload_len < 0 || payload_len > HCU_LINK_PAYLOAD_MAX ||
+		cap < HCU_LINK_HEADER_SIZE + payload_len)
+		return -1;
+	dst[0] = 'H';
+	dst[1] = '6';
+	dst[2] = HCU_LINK_VERSION;
+	dst[3] = (uint8_t)type;
+	wr_u16(dst + 4, (unsigned)payload_len);
+	wr_u16(dst + 6, sequence);
+	if (payload_len) memcpy(dst + HCU_LINK_HEADER_SIZE, payload, (size_t)payload_len);
+	return HCU_LINK_HEADER_SIZE + payload_len;
+}
+
+int hcu_link_decode(const uint8_t *packet, int size, int *type,
+	const uint8_t **payload, int *payload_len, uint16_t *sequence)
+{
+	int len;
+	if (!packet || size < HCU_LINK_HEADER_SIZE || packet[0] != 'H' || packet[1] != '6')
+		return -1;
+	len = rd_u16(packet + 4);
+	if (len > HCU_LINK_PAYLOAD_MAX || size < HCU_LINK_HEADER_SIZE + len) return -1;
+	if (type) *type = packet[3];
+	if (payload) *payload = packet + HCU_LINK_HEADER_SIZE;
+	if (payload_len) *payload_len = len;
+	if (sequence) *sequence = rd_u16(packet + 6);
+	if (packet[2] != HCU_LINK_VERSION) return -2;
+	return 0;
+}
+
+int hcu_link_usb_wrap(uint8_t *dst, int cap, const uint8_t *h6, int h6_len)
+{
+	int total;
+	if (!dst || !h6 || h6_len < HCU_LINK_HEADER_SIZE || h6_len > HCU_LINK_PACKET_MAX)
+		return -1;
+	/* Cart form: CMPH immediately after the data, pad after CMPH when odd. */
+	total = 8 + h6_len + 4 + (h6_len & 1);
+	if (cap < total) return -1;
+	memcpy(dst, "DMA@", 4);
+	wr_u32(dst + 4, (HCU_LINK_DATATYPE << 24) | (uint32_t)h6_len);
+	memcpy(dst + 8, h6, (size_t)h6_len);
+	memcpy(dst + 8 + h6_len, "CMPH", 4);
+	if (h6_len & 1) dst[8 + h6_len + 4] = 0;
+	return total;
+}
+
+int hcu_link_usb_pull(uint8_t *buf, int *len, uint8_t *h6, int h6_cap)
+{
+	int i, size, end;
+	if (!buf || !len || *len < 0) return -1;
+	for (i = 0; i + 4 <= *len; ++i) {
+		if (memcmp(buf + i, "DMA@", 4) == 0) break;
+	}
+	if (i > 0) {
+		memmove(buf, buf + i, (size_t)(*len - i));
+		*len -= i;
+	}
+	if (*len < 8) return 0;
+	size = (int)(rd_u32(buf + 4) & 0xffffffu);
+	if ((rd_u32(buf + 4) >> 24) != HCU_LINK_DATATYPE || size < 8 || size > HCU_LINK_PACKET_MAX) {
+		memmove(buf, buf + 4, (size_t)(*len - 4));
+		*len -= 4;
+		return -1;
+	}
+	if (*len < 8 + size + 4) return 0;
+	if (memcmp(buf + 8 + size, "CMPH", 4) == 0) {
+		end = 8 + size + 4;
+		/* libdragon writes the odd-length pad after CMPH. */
+		if ((size & 1) && end < *len && buf[end] == 0) end++;
+	} else if ((size & 1) && *len >= 8 + size + 1 + 4 &&
+		memcmp(buf + 8 + size + 1, "CMPH", 4) == 0)
+		end = 8 + size + 5; /* computer form: pad byte before CMPH */
+	else {
+		memmove(buf, buf + 4, (size_t)(*len - 4));
+		*len -= 4;
+		return -1;
+	}
+	if (h6 && h6_cap >= size) memcpy(h6, buf + 8, (size_t)size);
+	memmove(buf, buf + end, (size_t)(*len - end));
+	*len -= end;
+	return size;
+}
+
+static int queue_packet(const uint8_t *packet, int len)
+{
+	if (s_out_count >= 8 || len <= 0 || len > HCU_LINK_PACKET_MAX) return -1;
+	memcpy(s_out[s_out_tail], packet, (size_t)len);
+	s_out_len[s_out_tail] = len;
+	s_out_tail = (s_out_tail + 1) & 7;
+	s_out_count++;
+	s_tx_seq++;
+	return 0;
+}
+
+static int queue_encoded(int type, const uint8_t *payload, int payload_len)
+{
+	uint8_t packet[HCU_LINK_PACKET_MAX];
+	int n = hcu_link_encode(packet, (int)sizeof packet, type, payload, payload_len, s_tx_seq);
+	if (n < 0) return -1;
+	return queue_packet(packet, n);
+}
+
+int hcu_link_encode_hello(uint8_t *dst, int cap, const char *build, uint16_t seq)
+{
+	uint8_t payload[64];
+	int n;
+	payload[0] = HCU_LINK_VERSION;
+	n = hcu_link_put_string(payload + 1, (int)sizeof payload - 1, build ? build : "ps2");
+	if (n < 0) return -1;
+	return hcu_link_encode(dst, cap, HCU_LINK_HELLO, payload, 1 + n, seq);
+}
+
+int hcu_link_encode_input(uint8_t *dst, int cap, uint32_t frame, uint16_t seq)
+{
+	uint8_t payload[5];
+	wr_u32(payload, frame);
+	payload[4] = 0;
+	return hcu_link_encode(dst, cap, HCU_LINK_INPUT, payload, 5, seq);
+}
+
+int hcu_link_encode_list(uint8_t *dst, int cap, uint16_t seq)
+{
+	return hcu_link_encode(dst, cap, HCU_LINK_LIST, NULL, 0, seq);
+}
+
+int hcu_link_encode_join(uint8_t *dst, int cap, uint32_t id, uint16_t seq)
+{
+	uint8_t payload[4];
+	wr_u32(payload, id);
+	return hcu_link_encode(dst, cap, HCU_LINK_JOIN, payload, 4, seq);
+}
+
+int hcu_link_encode_leave(uint8_t *dst, int cap, uint16_t seq)
+{
+	return hcu_link_encode(dst, cap, HCU_LINK_LEAVE, NULL, 0, seq);
+}
+
+int hcu_link_encode_name(uint8_t *dst, int cap, const char *name, uint16_t seq)
+{
+	uint8_t payload[16];
+	int n = hcu_link_put_string(payload, (int)sizeof payload, name ? name : "");
+	if (n < 0) return -1;
+	return hcu_link_encode(dst, cap, HCU_LINK_NAME, payload, n, seq);
+}
+
+int hcu_link_encode_control(uint8_t *dst, int cap, const hcu_link_control *c, uint16_t seq)
+{
+	uint8_t payload[32];
+	if (!c) return -1;
+	memset(payload, 0, sizeof payload);
+	wr_u32(payload, c->tick);
+	payload[4] = c->local_player;
+	wr_u32(payload + 5, c->flags);
+	wr_f32(payload + 9, c->yaw);
+	wr_f32(payload + 13, c->pitch);
+	wr_f32(payload + 17, c->throttle_i);
+	wr_f32(payload + 21, c->throttle_j);
+	wr_f32(payload + 25, c->trigger);
+	payload[29] = (uint8_t)c->weapon;
+	payload[30] = (uint8_t)c->grenade;
+	payload[31] = (uint8_t)c->zoom;
+	return hcu_link_encode(dst, cap, HCU_LINK_CONTROL, payload, 32, seq);
+}
+
+const char *hcu_link_kind_label(int kind)
+{
+	switch (kind) {
+	case HCU_LINK_KIND_LAN: return "LAN";
+	case HCU_LINK_KIND_CHUPA: return "CHUPA";
+	case HCU_LINK_KIND_OPENCE: return "OPENCE";
+	case HCU_LINK_KIND_EITHER: return "CH-OCE";
+	default: return "";
+	}
+}
+
+int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, int cap)
+{
+	int count, i, at, used;
+	if (!payload || len < 1 || !out || cap < 1) return -1;
+	count = payload[0];
+	if (count > cap) count = cap;
+	at = 1;
+	for (i = 0; i < count; ++i) {
+		if (at + 6 > len) return i;
+		memset(&out[i], 0, sizeof out[i]);
+		out[i].id = rd_u32(payload + at);
+		out[i].players = payload[at + 4];
+		out[i].most = payload[at + 5];
+		out[i].kind = HCU_LINK_KIND_UNKNOWN;
+		at += 6;
+		if (rd_str(payload + at, len - at, &used, out[i].name, (int)sizeof out[i].name, 0))
+			return i;
+		at += used;
+		if (rd_str(payload + at, len - at, &used, out[i].map, (int)sizeof out[i].map, 1))
+			return i;
+		at += used;
+		if (rd_str(payload + at, len - at, &used, out[i].game_type, (int)sizeof out[i].game_type, 0))
+			return i;
+		at += used;
+	}
+	/* v0.6.8 appends one kind byte per game. A v0.6.6 list simply ends. */
+	for (i = 0; i < count && at < len; ++i, ++at) {
+		uint8_t kind = payload[at];
+		out[i].kind = kind <= HCU_LINK_KIND_EITHER ? kind : HCU_LINK_KIND_UNKNOWN;
+	}
+	return count;
+}
+
+int hcu_link_parse_load(const uint8_t *payload, int len, char *map, int map_cap,
+	int *teams, int *team, char *token, int token_cap)
+{
+	int used, at = 0;
+	if (rd_str(payload, len, &used, map, map_cap, 1)) return -1;
+	at = used;
+	if (rd_str(payload + at, len - at, &used, s_load_mode, (int)sizeof s_load_mode, 0)) return -1;
+	at += used;
+	if (at + 2 > len) return -1;
+	if (teams) *teams = payload[at] ? 1 : 0;
+	if (team) *team = payload[at + 1];
+	at += 2;
+	if (token && token_cap > 0) token[0] = '\0';
+	if (at < len) {
+		char tok[40];
+		if (rd_str(payload + at, len - at, &used, tok, (int)sizeof tok, 1)) return -1;
+		if (token && token_cap > 0) {
+			strncpy(token, tok, (size_t)token_cap - 1);
+			token[token_cap - 1] = '\0';
+		}
+	}
+	return 0;
+}
+
+static void note_score_marks(const hcu_link_score *rows, int count)
+{
+	int i, ace = 0, ps2 = 0, ace_score = 0;
+	for (i = 0; i < count; ++i) {
+		if (strcmp(rows[i].name, "ACE") == 0) {
+			ace = 1;
+			ace_score = (int)rows[i].score;
+		}
+		if (strcmp(rows[i].name, "PS2") == 0) ps2 = 1;
+	}
+	if (ace && ps2 && ace_score == 0) s_score_marks |= 1;
+	if (ace && ace_score >= 2) s_score_marks |= 2;
+	if (!ace && ps2 && count >= 1) s_score_marks |= 4;
+}
+
+static int parse_scores(const uint8_t *payload, int len)
+{
+	int count, i, at, used;
+	hcu_link_score rows[HCU_LINK_SCORE_MAX];
+	if (!payload || len < 1) return -1;
+	count = payload[0];
+	if (count > HCU_LINK_SCORE_MAX) return -1;
+	at = 1;
+	memset(rows, 0, sizeof rows);
+	for (i = 0; i < count; ++i) {
+		if (rd_str(payload + at, len - at, &used, rows[i].name, (int)sizeof rows[i].name, 0))
+			return -1;
+		at += used;
+		if (at + 4 + 1 + 1 + 12 > len) return -1;
+		rows[i].score = (int32_t)rd_u32(payload + at);
+		at += 4;
+		rows[i].team = payload[at++];
+		rows[i].local = payload[at++] & 1u;
+		rows[i].x = rd_f32(payload + at);
+		rows[i].y = rd_f32(payload + at + 4);
+		rows[i].z = rd_f32(payload + at + 8);
+		at += 12;
+	}
+	memcpy(s_scores, rows, sizeof rows);
+	s_score_count = count;
+	s_scores_valid = 1;
+	note_score_marks(rows, count);
+	printf("HALO_PS2_LOCAL scoreboard count=%d\n", count);
+	for (i = 0; i < count; ++i)
+		printf("HALO_PS2_LOCAL scoreboard name=%s score=%d local=%d\n",
+			rows[i].name, (int)rows[i].score, (int)rows[i].local);
+	fflush(stdout);
+	return 0;
+}
+
+static int skip_view_prefix(const uint8_t *p, int len, int *at, float *health, float *shields)
+{
+	int used, clusters, words;
+	char ignored[8];
+	if (*at + 1 + 12 + 6 + 6 + 4 + 2 > len) return -1;
+	*at += 1 + 12 + 6 + 6 + 4;
+	clusters = rd_u16(p + *at);
+	*at += 2;
+	words = (clusters + 31) / 32;
+	if (clusters > 1024) words = (clusters + 31) / 32;
+	if (*at + words * 4 > len) return -1;
+	*at += words * 4;
+	if (*at + 1 + 1 + 2 > len) return -1;
+	*at += 1;
+	if (health) *health = p[*at] / 255.f;
+	*at += 1;
+	if (shields) *shields = rd_u16(p + *at) / 1000.f;
+	*at += 2;
+	if (rd_str(p + *at, len - *at, &used, ignored, (int)sizeof ignored, 0)) return -1;
+	*at += used;
+	if (*at + 2 + 2 + 1 + 1 + 1 > len) return -1;
+	*at += 2 + 2 + 1 + 1 + 1;
+	return 0;
+}
+
+int hcu_link_parse_self(const uint8_t *payload, int len, hcu_link_self *self,
+	float *health, float *shields)
+{
+	int views, at = 4;
+	if (!payload || len < 5 || !self) return -1;
+	memset(self, 0, sizeof *self);
+	self->applied_tick = 0xffffffffu;
+	views = payload[4];
+	if (views < 1) return -1;
+	at = 5;
+	if (skip_view_prefix(payload, len, &at, health, shields)) return -1;
+	if (at + 4 + 1 + 12 + 12 + 4 + 4 > len) return -1;
+	self->applied_tick = rd_u32(payload + at);
+	self->alive = payload[at + 4] & 1;
+	self->in_vehicle = (payload[at + 4] & 2) != 0;
+	self->x = rd_f32(payload + at + 5);
+	self->y = rd_f32(payload + at + 9);
+	self->z = rd_f32(payload + at + 13);
+	self->vx = rd_f32(payload + at + 17);
+	self->vy = rd_f32(payload + at + 21);
+	self->vz = rd_f32(payload + at + 25);
+	self->yaw = rd_f32(payload + at + 29);
+	self->pitch = rd_f32(payload + at + 33);
+	return 0;
+}
+
+void hcu_link_reset(void)
+{
+	char resume[sizeof s_resume];
+	memcpy(resume, s_resume, sizeof resume);
+	s_state = HCU_LINK_IDLE;
+	s_status[0] = '\0';
+	s_game_count = 0;
+	s_load_pending = 0;
+	s_load_mode[0] = '\0';
+	s_load_token[0] = '\0';
+	s_score_count = 0;
+	s_scores_valid = 0;
+	s_score_marks = 0;
+	s_self_valid = 0;
+	s_lobby = 0;
+	s_tx_seq = 0;
+	s_out_head = s_out_tail = s_out_count = 0;
+	memset(&s_self, 0, sizeof s_self);
+	memset(s_scores, 0, sizeof s_scores);
+	memcpy(s_resume, resume, sizeof s_resume);
+}
+
+void hcu_link_set_resume(const char *token)
+{
+	if (!token || !token[0]) {
+		s_resume[0] = '\0';
+		return;
+	}
+	strncpy(s_resume, token, sizeof s_resume - 1);
+	s_resume[sizeof s_resume - 1] = '\0';
+}
+
+const char *hcu_link_resume(void) { return s_resume; }
+
+void hcu_link_set_status(const char *text)
+{
+	if (!text) {
+		s_status[0] = '\0';
+		return;
+	}
+	strncpy(s_status, text, sizeof s_status - 1);
+	s_status[sizeof s_status - 1] = '\0';
+}
+
+enum hcu_link_state hcu_link_state(void) { return s_state; }
+const char *hcu_link_status(void) { return s_status; }
+
+int hcu_link_games(const hcu_link_game **games)
+{
+	if (games) *games = s_games;
+	return s_state == HCU_LINK_CONNECTED ? s_game_count : 0;
+}
+
+int hcu_link_take_load(char *map, int map_cap, int *teams, int *team)
+{
+	if (!s_load_pending) return 0;
+	s_load_pending = 0;
+	if (map && map_cap > 0) {
+		strncpy(map, s_load_map, (size_t)map_cap - 1);
+		map[map_cap - 1] = '\0';
+	}
+	if (teams) *teams = s_load_teams;
+	if (team) *team = s_load_team;
+	return 1;
+}
+
+const char *hcu_link_load_mode(void) { return s_load_mode; }
+
+const char *hcu_link_load_token(void) { return s_load_token; }
+
+int hcu_link_score_count(void)
+{
+	return s_scores_valid ? s_score_count : 0;
+}
+
+int hcu_link_score_marks(void) { return s_score_marks; }
+
+int hcu_link_score_at(int index, char *name, int cap, int *score, int *local_player)
+{
+	if (!s_scores_valid || index < 0 || index >= s_score_count) return 0;
+	if (name && cap > 0) {
+		strncpy(name, s_scores[index].name, (size_t)cap - 1);
+		name[cap - 1] = '\0';
+	}
+	if (score) *score = (int)s_scores[index].score;
+	if (local_player) *local_player = s_scores[index].local ? 1 : 0;
+	return 1;
+}
+
+int hcu_link_score_pose(int index, float *x, float *y, float *z)
+{
+	if (!s_scores_valid || index < 0 || index >= s_score_count) return 0;
+	if (x) *x = s_scores[index].x;
+	if (y) *y = s_scores[index].y;
+	if (z) *z = s_scores[index].z;
+	return 1;
+}
+
+int hcu_link_latest_self(hcu_link_self *self)
+{
+	if (!s_self_valid || !self) return 0;
+	*self = s_self;
+	return 1;
+}
+
+int hcu_link_in_lobby(void) { return s_lobby; }
+
+int hcu_link_ingest(int type, const uint8_t *payload, int len)
+{
+	if (s_state == HCU_LINK_IDLE) s_state = HCU_LINK_WAITING;
+	if (type == HCU_LINK_WELCOME) {
+		s_state = HCU_LINK_CONNECTED;
+		s_status[0] = '\0';
+		return 0;
+	}
+	if (s_state != HCU_LINK_CONNECTED) return 0;
+	if (type == HCU_LINK_STATUS) {
+		int used;
+		if (rd_str(payload, len, &used, s_status, (int)sizeof s_status, 0))
+			s_status[0] = '\0';
+		else if (s_status[0])
+			printf("HALO_PS2_LOCAL link-status %s\n", s_status);
+	} else if (type == HCU_LINK_GAMES) {
+		int n = hcu_link_parse_games(payload, len, s_games, HCU_LINK_GAMES_MAX);
+		int i;
+		s_game_count = n < 0 ? 0 : n;
+		printf("HALO_PS2_LOCAL link-games count=%d\n", s_game_count);
+		for (i = 0; i < s_game_count; i++)
+			printf("HALO_PS2_LOCAL link-game id=%u name=%s map=%s mode=%s players=%u/%u\n",
+				s_games[i].id, s_games[i].name, s_games[i].map, s_games[i].game_type,
+				s_games[i].players, s_games[i].most);
+	} else if (type == HCU_LINK_LOAD) {
+		s_load_token[0] = '\0';
+		s_load_mode[0] = '\0';
+		if (hcu_link_parse_load(payload, len, s_load_map, (int)sizeof s_load_map,
+			&s_load_teams, &s_load_team, s_load_token, (int)sizeof s_load_token) == 0)
+			s_load_pending = 1;
+	} else if (type == HCU_LINK_FRAME) {
+		float health = 0.f, shields = 0.f;
+		hcu_link_self self;
+		if (hcu_link_parse_self(payload, len, &self, &health, &shields) == 0) {
+			self.health = health;
+			self.shields = shields;
+			if (!s_self_valid || self.serial != 0xffffffffu)
+				self.serial = s_self.serial + 1u;
+			s_self = self;
+			s_self_valid = 1;
+		}
+	} else if (type == HCU_LINK_ENDED) {
+		s_load_pending = 0;
+		s_lobby = 0;
+		strncpy(s_status, "THE GAME IS OVER", sizeof s_status);
+		s_status[sizeof s_status - 1] = '\0';
+	} else if (type == HCU_LINK_SCORES && payload && len >= 1) {
+		if (parse_scores(payload, len) != 0 && len == 1)
+			s_lobby = (payload[0] & 4) != 0 && (payload[0] & 2) == 0;
+	}
+	return 0;
+}
+
+void hcu_link_queue_hello(const char *build)
+{
+	uint8_t payload[96];
+	int n, extra = 0;
+	payload[0] = HCU_LINK_VERSION;
+	n = hcu_link_put_string(payload + 1, (int)sizeof payload - 1, build ? build : "ps2");
+	if (n > 0 && s_resume[0]) {
+		extra = hcu_link_put_string(payload + 1 + n, (int)sizeof payload - 1 - n, s_resume);
+		if (extra < 0) extra = 0;
+	}
+	if (n > 0) queue_encoded(HCU_LINK_HELLO, payload, 1 + n + extra);
+	if (s_state == HCU_LINK_IDLE) s_state = HCU_LINK_WAITING;
+}
+
+void hcu_link_queue_list(void) { queue_encoded(HCU_LINK_LIST, NULL, 0); }
+void hcu_link_queue_join(uint32_t id)
+{
+	uint8_t payload[4];
+	wr_u32(payload, id);
+	queue_encoded(HCU_LINK_JOIN, payload, 4);
+}
+void hcu_link_queue_leave(void) { queue_encoded(HCU_LINK_LEAVE, NULL, 0); }
+void hcu_link_queue_name(const char *name)
+{
+	uint8_t payload[16];
+	int n = hcu_link_put_string(payload, (int)sizeof payload, name ? name : "");
+	if (n > 0) queue_encoded(HCU_LINK_NAME, payload, n);
+}
+void hcu_link_queue_input(uint32_t frame)
+{
+	uint8_t payload[5];
+	wr_u32(payload, frame);
+	payload[4] = 0;
+	queue_encoded(HCU_LINK_INPUT, payload, 5);
+}
+void hcu_link_queue_control(const hcu_link_control *c)
+{
+	uint8_t payload[32];
+	if (!c) return;
+	memset(payload, 0, sizeof payload);
+	wr_u32(payload, c->tick);
+	payload[4] = c->local_player;
+	wr_u32(payload + 5, c->flags);
+	wr_f32(payload + 9, c->yaw);
+	wr_f32(payload + 13, c->pitch);
+	wr_f32(payload + 17, c->throttle_i);
+	wr_f32(payload + 21, c->throttle_j);
+	wr_f32(payload + 25, c->trigger);
+	payload[29] = (uint8_t)c->weapon;
+	payload[30] = (uint8_t)c->grenade;
+	payload[31] = (uint8_t)c->zoom;
+	queue_encoded(HCU_LINK_CONTROL, payload, 32);
+}
+
+int hcu_link_take_outbound(uint8_t *dst, int cap)
+{
+	int n;
+	if (!dst || s_out_count <= 0) return 0;
+	n = s_out_len[s_out_head];
+	if (n > cap) return -1;
+	memcpy(dst, s_out[s_out_head], (size_t)n);
+	s_out_head = (s_out_head + 1) & 7;
+	s_out_count--;
+	return n;
+}

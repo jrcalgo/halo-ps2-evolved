@@ -169,6 +169,38 @@ def assert_diagnostic_elves_have_live_telemetry(elfs: list[Path]) -> None:
         raise RuntimeError("OPL diagnostic ISO requires live telemetry in: " + ", ".join(missing))
 
 
+def assert_opl_filename_limits(iso: Path) -> None:
+    """OPL b6717a copies every scanned ISO identifier into char curdir[15]."""
+    with iso.open("rb") as handle:
+        pvd = _read_sector(handle, 16)
+        seen = set()
+        def walk(lba, size, prefix):
+            if (lba, size) in seen:
+                raise RuntimeError("cyclic ISO directory")
+            seen.add((lba, size))
+            handle.seek(lba * SECTOR)
+            blob = handle.read(size)
+            offset = 0
+            while offset + 33 <= len(blob):
+                length = blob[offset]
+                if not length:
+                    offset = (offset // SECTOR + 1) * SECTOR
+                    continue
+                record = blob[offset:offset + length]
+                name = record[33:33 + record[32]]
+                offset += length
+                if name in (b"\x00", b"\x01"):
+                    continue
+                path = prefix + name.decode("ascii")
+                if len(name) >= 15:
+                    raise RuntimeError("OPL filename buffer overflow: " + path)
+                if record[25] & 2:
+                    walk(int.from_bytes(record[2:6], "little"),
+                         int.from_bytes(record[10:14], "little"), path + "/")
+        walk(int.from_bytes(pvd[158:162], "little"),
+             int.from_bytes(pvd[166:170], "little"), "")
+
+
 def assert_bios_directory_window(iso: Path) -> None:
     """Fail if the BIOS one-sector directory cache would hide a file it must open."""
     table = mp.maps()
@@ -181,7 +213,7 @@ def assert_bios_directory_window(iso: Path) -> None:
         required = ["HPS2_000.01", "E", "MAPS", "PACKAGES"]
         required += [item.map_alias for item in table]
         required += [item.package_alias for item in table]
-        required += ["MAPSUI.MAP", "LOAD.RGB", "MAUDIO.HSB", "MMUSIC.HMS", "MTEX.BIN"]
+        required += ["MAPSUI.MAP", "LOAD.RGB", "MAUDIO.HSB", "MMUSIC.HMS", "MTEX.BIN", "MFRONT.BIN"]
         if "MAPSUI.HP2" in root_all:
             required.append("MAPSUI.HP2")
         hidden = [name for name in required if name not in root_visible]
@@ -230,7 +262,7 @@ def _root_entries_at(handle, extent: int, size: int) -> list[tuple[str, int, int
 
 
 def menu_package_jobs(texture_path: Path, audio_path: Path, music_path: Path, assets_dir: Path,
-                      loading_path: Path | None = None):
+                      loading_path: Path | None = None, frontend_path: Path | None = None):
     """(package, command builder taking the retail iso) for each cached menu package."""
     jobs = [
         (texture_path, lambda iso: ["python3", "tools/build_hcu_menu_assets.py", iso,
@@ -238,6 +270,21 @@ def menu_package_jobs(texture_path: Path, audio_path: Path, music_path: Path, as
         (audio_path, lambda iso: ["python3", "tools/build_hcu_menu_audio.py", iso, str(audio_path)]),
         (music_path, lambda iso: ["python3", "tools/build_hcu_menu_music.py", iso, str(music_path)]),
     ]
+    if frontend_path is not None:
+        # The retail front-end screens (draw ops, bitmaps, fonts, strings): docs/menu-frontend-package.md.
+        jobs.append((frontend_path, lambda iso: ["python3", "tools/hcu_frontend_layout.py", iso, "--out", str(frontend_path)]))
+    if loading_path is not None:
+        # The retail loading picture and chant live inside default.xbe, not as disc files.
+        jobs.append((loading_path, lambda iso: ["python3", "tools/build_hcu_loading_assets.py", iso, str(loading_path)]))
+    return jobs
+
+
+def loading_assets_current(package: Path) -> bool:
+    """load.rgb is the retail loading picture only when tools/build_hcu_loading_assets.py stamped it (older builds
+    carried an invented backplate under the same name)."""
+    sys.path.insert(0, str(ROOT / "tools"))
+    from build_hcu_loading_assets import current
+    return current(package)
 
 
 def refresh_menu_package(package: Path, command, retail_iso: Path | None, force: bool, parser) -> None:
@@ -255,6 +302,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--elf", type=Path, required=True, help="menu ELF stored as /HPS2_000.01")
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--map-assets-dir", type=Path,
+                        help="isolated per-map package and sound-bank build directory")
+    parser.add_argument("--guest-elf-dir", type=Path,
+                        help="directory containing the 13 gameplay ELFs for this build")
     parser.add_argument("--logo-source", type=Path,
                         default=ROOT / "assets/ps2/boot-logo-ntsc.bin",
                         help="12-sector PS2 logo source (default: bundled NTSC logo)")
@@ -265,23 +316,13 @@ def main() -> int:
                         help="pull the menu packages from the retail disc again even if cached copies exist")
     parser.add_argument("--menu-dir", type=Path,
                         default=ROOT / "build/halo-ps2-bloodgulch/packages",
-                        help="directory with menu_textures.bin, menu_audio.hsb, and load.rgb")
+                        help="directory with menu_textures.bin, menu_frontend.bin, menu_audio.hsb, and load.rgb")
+    parser.add_argument("--allow-live-telemetry", action="store_true",
+                        help="accept ELFs that emit the live telemetry line; omit this for a play image")
     args = parser.parse_args()
     TMP.mkdir(parents=True, exist_ok=True)
     os.environ.setdefault("TMPDIR", str(TMP))
 
-    if loading_path is not None:
-        # The retail loading picture and chant live inside default.xbe, not as disc files.
-        jobs.append((loading_path, lambda iso: ["python3", "tools/build_hcu_loading_assets.py", iso, str(loading_path)]))
-    return jobs
-
-
-def loading_assets_current(package: Path) -> bool:
-    """load.rgb is the retail loading picture only when tools/build_hcu_loading_assets.py stamped it (older builds
-    carried an invented backplate under the same name)."""
-    sys.path.insert(0, str(ROOT / "tools"))
-    from build_hcu_loading_assets import current
-    return current(package)
     elf = args.elf.resolve()
     output = args.output if args.output.is_absolute() else ROOT / args.output
     output = output.resolve()
@@ -294,6 +335,7 @@ def loading_assets_current(package: Path) -> bool:
     audio_path = menu_dir / "menu_audio.hsb"
     music_path = menu_dir / "menu_music.hms"
     loading_path = menu_dir / "load.rgb"
+    frontend_path = menu_dir / "menu_frontend.bin"
     menu_dir.mkdir(parents=True, exist_ok=True)
     retail_iso = args.retail_iso
     if retail_iso is None:
@@ -303,7 +345,7 @@ def loading_assets_current(package: Path) -> bool:
         parser.error(f"missing retail XISO: {retail_iso}")
     # Retail-derived art and audio are never tracked: pull them from the disc once, then reuse the cached packages
     # (delete them or pass --refresh-menu-assets to pull again).
-    for package, generator in menu_package_jobs(texture_path, audio_path, music_path, output.parent / "menu-assets", loading_path):
+    for package, generator in menu_package_jobs(texture_path, audio_path, music_path, output.parent / "menu-assets", loading_path, frontend_path):
         refresh_menu_package(package, generator, retail_iso, args.refresh_menu_assets, parser)
 
     table = mp.maps()
@@ -319,19 +361,23 @@ def loading_assets_current(package: Path) -> bool:
     if ui_hp2.is_file():
         sources.append(("MAPS/UI.HP2", ui_hp2, 99999))
     for item in table:
-        sources.append((f"E/{item.elf_iso}", ROOT / item.elf_path, 200000))
+        sources.append((f"E/{item.elf_iso}", (args.guest_elf_dir.resolve() / item.elf_iso) if args.guest_elf_dir else ROOT / item.elf_path, 200000))
         sources.append((item.map_alias, ROOT / item.map_path, 0))
-        sources.append((item.package_alias, ROOT / item.package_path, 0))
-        sources.append((f"PACKAGES/{item.name.upper()}.HSB", ROOT / item.hsb_path, 0))
+        sources.append((item.package_alias, (args.map_assets_dir.resolve() / item.name / "pkg" / item.row / (item.row + ".hcp")) if args.map_assets_dir else ROOT / item.package_path, 0))
+        sources.append((f"PACKAGES/{item.token}.HSB", (args.map_assets_dir.resolve() / item.name / (item.name + ".hsb")) if args.map_assets_dir else ROOT / item.hsb_path, 0))
     sources += [
         ("MTEX.BIN", texture_path, 0),
+        ("MFRONT.BIN", frontend_path, 0),
         ("MAUDIO.HSB", audio_path, 0),
         ("MMUSIC.HMS", music_path, 0),
         ("LOAD.RGB", loading_path, 0),
     ]
     telemetry_elves = [path for iso, path, _weight in sources
                        if iso == "HPS2_000.01" or iso.endswith(".ELF")]
-    assert_release_omits_live_telemetry(telemetry_elves)
+    if args.allow_live_telemetry:
+        assert_diagnostic_elves_have_live_telemetry(telemetry_elves)
+    else:
+        assert_release_omits_live_telemetry(telemetry_elves)
     missing = [f"{iso} ({path})" for iso, path, _weight in sources if not path.is_file()]
     if missing:
         parser.error("missing ISO inputs: " + ", ".join(missing))
@@ -354,7 +400,7 @@ def loading_assets_current(package: Path) -> bool:
                 weights.extend(["--sort-weight", str(weight), iso])
         # Some CDVDMAN stacks drop separators. Keep flat names for the menu files.
         for iso, path, _weight in sources:
-            if iso.startswith(("MAPS/UI.", "PACKAGES/MENU_", "PACKAGES/LOAD.")):
+            if iso.startswith("MAPS/UI."):
                 grafts.append(f"{iso.replace('/', '')}={path.resolve()}")
         run("xorriso", "-as", "mkisofs", "-iso-level", "2", "--norock",
             "-graft-points", *weights, "-sysid", "PLAYSTATION",
@@ -364,6 +410,7 @@ def loading_assets_current(package: Path) -> bool:
         logo_checksum = publish_ps2_logo(output, args.logo_source.resolve())
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    assert_opl_filename_limits(output)
     assert_bios_directory_window(output)
     size = output.stat().st_size
     print(f"{output}: {size} bytes; payload {payload}; {len(sources)} bundled assets; PS2 logo checksum 0x{logo_checksum:06X}")
