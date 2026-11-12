@@ -3,7 +3,8 @@
 
 A screen is a tree of ``DeLa`` widgets (tools/hcu_frontend_dump.py).  This follows ui_widget.c's drawing rules:
 
-* child origin = parent origin + the child's reference offsets + the child's own bounds (left, top);
+* child origin = the running sum of the reference offsets down the tree (a parent's own bounds are not part of it,
+  ui_widget.c widget_instance_render_recursive), + the child's own bounds (left, top) when it draws;
 * a widget's background bitmap sits 1:1 at its bounds, frame 1 when it is a focused list item (else frame 0), wrapped
   when the bounds are larger than the bitmap;
 * text sits at its bounds + the text offset, in the widget's font and ARGB colour (white when focused), left, right or
@@ -153,7 +154,7 @@ class Reference:
             self.draw_text(canvas, t, shifted, focused)
         is_list = widget["type"] in ("column_list", "spinner")
         for i, child in enumerate(widget.get("children", [])):
-            self.draw_widget(canvas, child["widget"], child["left"], child["top"], (ox + b["left"], oy + b["top"]),
+            self.draw_widget(canvas, child["widget"], child["left"], child["top"], (ox, oy),
                              focused=(is_list and i == focus), focus=focus, depth=depth + 1)
 
     def render(self, path: str, focus: int = 0) -> Image.Image:

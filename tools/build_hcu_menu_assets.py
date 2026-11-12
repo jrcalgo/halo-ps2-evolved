@@ -577,6 +577,8 @@ def main() -> int:
     parser.add_argument("--out", type=Path, default=ROOT / "src" / "stream" / "assets")
     parser.add_argument("--package-out", type=Path,
                         help="write contiguous GS texture data for the PS2 runtime")
+    parser.add_argument("--frontend-out", type=Path,
+                        help="also write the retail front-end package (menu_frontend.bin, tools/hcu_frontend_layout.py)")
     parser.add_argument("--button-icons", type=Path, default=BUTTON_ICON_DIR,
                         help="directory of Playstation button SVGs")
     parser.add_argument("--glyphs-only", action="store_true",
@@ -619,6 +621,10 @@ def main() -> int:
         camera_path = write_menu_camera_path(decompressed, args.out)
         sky_mesh = write_sky_mesh(decompressed, args.out)
         ring_mesh = write_menu_ring_mesh(decompressed, args.out)
+        if args.frontend_out:
+            sys.path.insert(1, str(Path(__file__).resolve().parent))
+            import hcu_frontend_layout
+            hcu_frontend_layout.write_package(decompressed, args.frontend_out)
     write_button_glyphs(args.out, args.button_icons)
     if args.package_out:
         args.package_out.parent.mkdir(parents=True, exist_ok=True)
