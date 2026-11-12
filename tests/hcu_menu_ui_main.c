@@ -5,6 +5,17 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* A package read from memory in pieces, counting how many bytes the layer asked for. */
+static const unsigned char *g_package;
+static unsigned long g_read_bytes;
+static int memory_read(void *user, uint32_t offset, void *dst, uint32_t bytes)
+{
+	(void)user;
+	memcpy(dst, g_package + offset, bytes);
+	g_read_bytes += bytes;
+	return 0;
+}
+
 static int fail(int code, const char *what)
 {
 	fprintf(stderr, "hcu_menu_ui test %d: %s\n", code, what);
@@ -70,20 +81,68 @@ int main(int argc, char **argv)
 		}
 		if (plan.pages_used > 126u) return fail(19, "pool overrun");
 	}
-	/* streaming: colour select's marine frames take three slots, the fourth evicts the oldest */
+	/* streaming: colour select's marine frames take HCU_FE_STREAM_SLOTS slots, the next one evicts the oldest */
 	if (hcu_menu_ui_plan_screen(&plan, &ui, HCU_MENU_SCREEN_COLOR_SELECT)) return fail(20, "colour plan");
 	bitmap = hcu_menu_ui_find_bitmap(&ui, "player_color_marine_large");
 	if (bitmap < 0 || !(ui.bitmaps[bitmap].flags & HCU_FE_BITMAP_STREAMED)) return fail(21, "marine streamed");
 	{
-		unsigned stream = 0, slot = 0, first = ui.bitmaps[bitmap].first_frame;
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 1u, &stream, &slot) != 0) return fail(22, "slot 1 new");
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 2u, &stream, &slot) != 0) return fail(23, "slot 2 new");
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 1u, &stream, &slot) != 1) return fail(24, "slot 1 resident");
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 3u, &stream, &slot) != 0) return fail(25, "slot 3 new");
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 4u, &stream, &slot) != 0) return fail(26, "slot 4 evicts");
-		/* frame 2 was the least recently used of the three, so it is gone; 1 and 3 remain */
+		unsigned stream = 0, slot = 0, first = ui.bitmaps[bitmap].first_frame, k;
+		for (k = 1; k <= HCU_FE_STREAM_SLOTS; ++k) {
+			if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + k, &stream, &slot) != 0) return fail(22, "slot new");
+			if (k == 2u && hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 1u, &stream, &slot) != 1)
+				return fail(24, "slot 1 resident");
+		}
+		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + HCU_FE_STREAM_SLOTS + 1u, &stream, &slot) != 0)
+			return fail(26, "next slot evicts");
+		/* frame 2 was the least recently used (frame 1 was touched after it), so it is gone; 1 and the rest remain */
 		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 1u, &stream, &slot) != 1) return fail(27, "slot 1 kept");
-		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + 3u, &stream, &slot) != 1) return fail(28, "slot 3 kept");
+		if (hcu_menu_ui_plan_stream_slot(&plan, &ui, first + HCU_FE_STREAM_SLOTS, &stream, &slot) != 1)
+			return fail(28, "last slot kept");
+	}
+	/* several screens at once: the union of their frames, each resident once */
+	{
+		unsigned panels[3] = { HCU_MENU_SCREEN_SPLIT_JOIN, HCU_MENU_SCREEN_SPLIT_PROFILE_SELECT,
+			HCU_MENU_SCREEN_SPLIT_PROFILE_SELECTED };
+		if (hcu_menu_ui_plan_screens(&plan, &ui, panels, 3u)) return fail(30, "split panels plan");
+		if (plan.stream_count != 2u || plan.pages_used > 126u) return fail(31, "split panels streams (colours, controller)");
+	}
+	{
+		const char *token = "%a-button to";
+		unsigned consumed = 0;
+		if (hcu_menu_ui_button_token(token, 12u, &consumed) != 0 || consumed != 9u) return fail(32, "button token");
+		if (hcu_menu_ui_button_token("%d-button x", 11u, &consumed) != -1) return fail(33, "bad token");
+		if (hcu_menu_ui_text_width(&ui, 0, "%a-button", 9u) != (unsigned)HCU_FE_BUTTON_ADVANCE) return fail(34, "token width");
+	}
+	/* streamed mode: the same names, strings, fonts, screen sets and small frames, with only a small part of the file held */
+	{
+		hcu_menu_ui streamed;
+		unsigned a, b, set_a = 0, set_b = 0, i;
+		const char *t1, *t2;
+		g_package = (const unsigned char *)data; g_read_bytes = 0;
+		if (hcu_menu_ui_open_stream(&streamed, (uint32_t)size, memory_read, NULL)) return fail(40, "open stream");
+		if (g_read_bytes > (unsigned long)size / 20u) return fail(41, "stream open reads only the tables and the tail");
+		if (streamed.n_frames != ui.n_frames || streamed.n_ops != ui.n_ops) return fail(42, "stream counts");
+		t1 = hcu_menu_ui_string(&ui, (unsigned)list, 2u, &a);
+		t2 = hcu_menu_ui_string(&streamed, (unsigned)list, 2u, &b);
+		if (!t1 || !t2 || a != b || memcmp(t1, t2, a)) return fail(43, "stream string");
+		if (hcu_menu_ui_text_width(&streamed, 1, "SPLIT SCREEN", 12u) != hcu_menu_ui_text_width(&ui, 1, "SPLIT SCREEN", 12u))
+			return fail(44, "stream glyphs");
+		for (s = 0; s < HCU_MENU_SCREEN_COUNT; ++s) {
+			const uint16_t *x = hcu_menu_ui_screen_set(&ui, s, &set_a), *y = hcu_menu_ui_screen_set(&streamed, s, &set_b);
+			if (!x || !y || set_a != set_b || memcmp(x, y, set_a * 2u)) return fail(45, "stream screen set");
+		}
+		for (i = 0; i < ui.n_frames; ++i) {
+			const uint8_t *x = hcu_menu_ui_frame_small(&ui, i), *y = hcu_menu_ui_frame_small(&streamed, i);
+			if ((ui.frames[i].flags & HCU_FE_FRAME_SOLID) && (!y || memcmp(x, y, 4u))) return fail(46, "stream solid colour");
+			if ((ui.frames[i].flags & HCU_FE_FRAME_GRADIENT) && (!y || memcmp(x, y, 4u + 8u * (unsigned)(x[0] | x[1] << 8))))
+				return fail(47, "stream gradient keys");
+			if (!(ui.frames[i].flags & (HCU_FE_FRAME_SOLID | HCU_FE_FRAME_GRADIENT)) && y) return fail(48, "stream pixel frame");
+		}
+		for (i = 0, a = 0; i < ui.n_frames; ++i)
+			if (!(ui.frames[i].flags & (HCU_FE_FRAME_SOLID | HCU_FE_FRAME_GRADIENT)) &&
+				(unsigned)ui.frames[i].sw * ui.frames[i].sh > a) a = (unsigned)ui.frames[i].sw * ui.frames[i].sh;
+		if (streamed.max_frame_bytes != a || a == 0) return fail(49, "stream upload buffer holds the largest picture");
+		hcu_menu_ui_close(&streamed);
 	}
 	(void)count;
 	hcu_menu_ui_plan_free(&plan);

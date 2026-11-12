@@ -4,6 +4,12 @@
 #endif
 #include "stream/hcu_main_menu.h"
 #include "stream/hcu_map_table.h"
+#include "stream/hcu_online_menu.h"
+#include "stream/hcu_menu_pages.h"
+#include "stream/hcu_menu_gametypes.h"
+#include "stream/hcu_menu_settings.h"
+#include "stream/hcu_link.h"
+#include "game/hcu_chain_players.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -163,42 +169,11 @@ enum {
 	LOBBY_GAME_TYPE, LOBBY_MAP, LOBBY_OPTIONS, LOBBY_SAVE, LOBBY_START,
 	LOBBY_ROW_COUNT
 };
-enum {
-	OPTION_MODE_RULES, OPTION_PLAYER, OPTION_ITEMS, OPTION_INDICATORS, OPTION_SAVE, OPTION_BACK,
-	OPTION_ROW_COUNT
-};
-enum {
-	PLAYER_LIVES, PLAYER_HEALTH, PLAYER_SHIELDS, PLAYER_RESPAWN,
-	PLAYER_RESPAWN_GROWTH, PLAYER_ODD_MAN_OUT, PLAYER_INVISIBLE,
-	PLAYER_SUICIDE_PENALTY, PLAYER_BACK, PLAYER_ROW_COUNT
-};
-enum {
-	ITEM_GRENADES, ITEM_VEHICLES, ITEM_WEAPONS, ITEM_STARTING_EQUIPMENT,
-	ITEM_BACK, ITEM_ROW_COUNT
-};
-enum {
-	INDICATOR_RADAR_DISPLAY, INDICATOR_OTHER_PLAYERS, INDICATOR_FRIENDS,
-	INDICATOR_BACK, INDICATOR_ROW_COUNT
-};
-enum {
-	PROFILE_NAME, PROFILE_LAYOUT, PROFILE_COLOR, PROFILE_INVERT, PROFILE_SENSITIVITY,
-	PROFILE_VIBRATION, PROFILE_ACTIVE, PROFILE_BACK, PROFILE_ROW_COUNT
-};
-enum {
-	CONTROL_PROFILE, CONTROL_LAYOUT, CONTROL_INVERT, CONTROL_SENSITIVITY,
-	CONTROL_VIBRATION, CONTROL_BACK, CONTROL_ROW_COUNT
-};
-enum {
-	SETTING_RESOLUTION, SETTING_ANIMATIONS, SETTING_PARTICLES, SETTING_VIEW_MODEL,
-	SETTING_TERRAIN, SETTING_WIDESCREEN, SETTING_HUD_INSET, SETTING_FPS,
-	SETTING_SUBTITLES, SETTING_FOV, SETTING_BACK, SETTING_ROW_COUNT
-};
 /* Field of view slider: degrees across 16:9, a click of the D-pad moves it MENU_FOV_STEP. */
 #define MENU_FOV_MIN 60
 #define MENU_FOV_MAX 120
 #define MENU_FOV_STEP 5
 #define MENU_FOV_DEFAULT 90
-enum { SETTINGS_PROFILES, SETTINGS_CONTROLS, SETTINGS_VIDEO, SETTINGS_SAVE, SETTINGS_BACK, SETTINGS_HUB_ROWS };
 
 static unsigned menu_wrap(unsigned value, int step, unsigned count)
 {
@@ -240,6 +215,17 @@ static void menu_variant_defaults(hcu_main_menu_variant *variant, unsigned game_
 	if (variant->game_type == HCU_GAME_ODDBALL) variant->vehicle_set = 1;
 }
 
+void hcu_main_menu_variant_defaults(hcu_main_menu_variant *variant, unsigned game_type)
+{
+	menu_variant_defaults(variant, game_type);
+}
+
+const char *hcu_main_menu_gametype_name(const hcu_main_menu_state *state, unsigned slot)
+{
+	if (!state || slot >= HCU_MAIN_MENU_SAVED_VARIANT_COUNT) return "";
+	return state->gt.names[state->port_profile[0] % HCU_MAIN_MENU_PROFILE_COUNT][slot];
+}
+
 static hcu_main_menu_variant *menu_saved_variants(hcu_main_menu_state *state)
 {
 	return state->saved_variants[state->port_profile[0] % HCU_MAIN_MENU_PROFILE_COUNT];
@@ -253,12 +239,7 @@ static const hcu_main_menu_variant *menu_saved_variants_const(
 
 static void menu_profile_init(hcu_main_menu_profile *profile, unsigned index)
 {
-	memset(profile, 0, sizeof(*profile));
-	snprintf(profile->name, sizeof(profile->name), "SPARTAN %u", index + 1u);
-	profile->name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH] = '\0';
-	profile->armor_color = (uint8_t)index;
-	profile->look_sensitivity = 5;
-	profile->vibration = 1;
+	hcu_menu_profile_defaults(profile, index);
 }
 
 void hcu_main_menu_state_init(hcu_main_menu_state *state)
@@ -272,10 +253,13 @@ void hcu_main_menu_state_init(hcu_main_menu_state *state)
 	state->view_model = 1;
 	state->widescreen = 1; /* ANAMORPHIC; menu_storage_load may override */
 	state->fov = MENU_FOV_DEFAULT;
+	memcpy(state->link_host, "192.168.1.224", 14);
+	state->link_port = 6467;
 	for (i = 0; i < HCU_MAIN_MENU_PROFILE_COUNT; ++i) {
 		menu_profile_init(&state->profiles[i], i);
 		if (i < 4u) state->port_profile[i] = (uint8_t)i;
 	}
+	for (i = 0; i < 4u; ++i) state->port_team[i] = (uint8_t)(i & 1u);
 	state->session.map = 9;
 	state->session.variant_index = HCU_GAME_SLAYER;
 	menu_variant_defaults(&state->session.variant, HCU_GAME_SLAYER);
@@ -300,13 +284,21 @@ static void menu_apply_variant_selection(hcu_main_menu_state *state, unsigned se
 {
 	hcu_main_menu_variant *saved = menu_saved_variants(state);
 	state->session.variant_index = (uint8_t)selection;
-	if (selection < HCU_MAIN_MENU_GAME_TYPE_COUNT)
+	if (selection < HCU_MAIN_MENU_BUILTIN_TYPE_COUNT)
 		menu_variant_defaults(&state->session.variant, selection);
 	else {
-		unsigned slot = selection - HCU_MAIN_MENU_GAME_TYPE_COUNT;
+		unsigned slot = selection - HCU_MAIN_MENU_BUILTIN_TYPE_COUNT;
 		if (slot < HCU_MAIN_MENU_SAVED_VARIANT_COUNT && saved[slot].valid)
 			state->session.variant = saved[slot];
 	}
+	hcu_main_menu_variant_sync_team_type(&state->session.variant);
+}
+
+void hcu_main_menu_variant_sync_team_type(hcu_main_menu_variant *variant)
+{
+	if (!variant) return;
+	if (variant->game_type == HCU_GAME_SLAYER && variant->teams) variant->game_type = HCU_GAME_TEAM_SLAYER;
+	else if (variant->game_type == HCU_GAME_TEAM_SLAYER && !variant->teams) variant->game_type = HCU_GAME_SLAYER;
 }
 
 /* A builtin or saved variant whose game type has no authored equipment on this
@@ -315,10 +307,10 @@ static int menu_selection_supported(const hcu_main_menu_state *state, unsigned s
 {
 	const hcu_main_menu_variant *saved = menu_saved_variants_const(state);
 	unsigned type;
-	if (selection < HCU_MAIN_MENU_GAME_TYPE_COUNT)
+	if (selection < HCU_MAIN_MENU_BUILTIN_TYPE_COUNT)
 		type = selection;
 	else {
-		unsigned slot = selection - HCU_MAIN_MENU_GAME_TYPE_COUNT;
+		unsigned slot = selection - HCU_MAIN_MENU_BUILTIN_TYPE_COUNT;
 		if (slot >= HCU_MAIN_MENU_SAVED_VARIANT_COUNT || !saved[slot].valid)
 			return 0;
 		type = saved[slot].game_type;
@@ -330,23 +322,26 @@ static int menu_selection_supported(const hcu_main_menu_state *state, unsigned s
 
 static void menu_step_variant_selection(hcu_main_menu_state *state, int step)
 {
+	unsigned selection = hcu_main_menu_variant_neighbor(state, step);
+	if (selection != state->session.variant_index) menu_apply_variant_selection(state, selection);
+}
+
+unsigned hcu_main_menu_variant_neighbor(const hcu_main_menu_state *state, int step)
+{
 	unsigned selection = state->session.variant_index;
-	unsigned count = HCU_MAIN_MENU_GAME_TYPE_COUNT + HCU_MAIN_MENU_SAVED_VARIANT_COUNT;
-	unsigned tries;
+	unsigned count = HCU_MAIN_MENU_BUILTIN_TYPE_COUNT + HCU_MAIN_MENU_SAVED_VARIANT_COUNT, tries;
 	for (tries = 0; tries < count; ++tries) {
 		selection = menu_wrap(selection, step, count);
-		if (menu_selection_supported(state, selection)) {
-			menu_apply_variant_selection(state, selection);
-			return;
-		}
+		if (menu_selection_supported(state, selection)) return selection;
 	}
+	return state->session.variant_index;
 }
 
 static void menu_profile_owner_changed(hcu_main_menu_state *state)
 {
 	unsigned selection = state->session.variant_index;
-	if (selection >= HCU_MAIN_MENU_GAME_TYPE_COUNT) {
-		unsigned slot = selection - HCU_MAIN_MENU_GAME_TYPE_COUNT;
+	if (selection >= HCU_MAIN_MENU_BUILTIN_TYPE_COUNT) {
+		unsigned slot = selection - HCU_MAIN_MENU_BUILTIN_TYPE_COUNT;
 		const hcu_main_menu_variant *saved = menu_saved_variants_const(state);
 		if (slot < HCU_MAIN_MENU_SAVED_VARIANT_COUNT && saved[slot].valid)
 			state->session.variant = saved[slot];
@@ -355,169 +350,35 @@ static void menu_profile_owner_changed(hcu_main_menu_state *state)
 	}
 }
 
-static char menu_name_character(char current, int step)
-{
-	static const char characters[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_";
-	unsigned i, count = (unsigned)sizeof(characters) - 1u;
-	for (i = 0; i < count && characters[i] != current; ++i) {}
-	if (i == count) i = 0;
-	return characters[menu_wrap(i, step, count)];
-}
-
-static void menu_adjust_setting(hcu_main_menu_state *state, int step)
-{
-	switch (state->row) {
-	case SETTING_RESOLUTION: state->resolution = (uint8_t)menu_wrap(state->resolution, step, 4); break;
-	case SETTING_ANIMATIONS: state->animation_rate ^= 1; break;
-	case SETTING_PARTICLES: state->particles ^= 1; break;
-	case SETTING_VIEW_MODEL: state->view_model = (uint8_t)menu_wrap(state->view_model, step, 4); break;
-	case SETTING_TERRAIN: state->terrain_detail = (uint8_t)menu_wrap(state->terrain_detail, step, 4); break;
-	case SETTING_WIDESCREEN: state->widescreen ^= 1; break;
-	case SETTING_HUD_INSET: state->hud_inset = (uint8_t)menu_wrap(state->hud_inset, step, 6); break;
-	case SETTING_FPS: state->fps_counter ^= 1; break;
-	case SETTING_SUBTITLES: state->subtitles ^= 1; break;
-	case SETTING_FOV: {
-		int fov = (int)state->fov + step * MENU_FOV_STEP;
-		state->fov = (uint8_t)(fov < MENU_FOV_MIN ? MENU_FOV_MIN : fov > MENU_FOV_MAX ? MENU_FOV_MAX : fov);
-		break;
-	}
-	default: break;
-	}
-}
-
-static void menu_adjust_profile(hcu_main_menu_state *state, int step, int controls_page)
-{
-	hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-	unsigned row = state->row;
-	if (controls_page && row == CONTROL_PROFILE) {
-		state->profile_index = (uint8_t)menu_wrap(state->profile_index, step,
-			HCU_MAIN_MENU_PROFILE_COUNT);
-		return;
-	}
-	if (controls_page) {
-		if (row == CONTROL_LAYOUT) row = PROFILE_LAYOUT;
-		else if (row == CONTROL_INVERT) row = PROFILE_INVERT;
-		else if (row == CONTROL_SENSITIVITY) row = PROFILE_SENSITIVITY;
-		else if (row == CONTROL_VIBRATION) row = PROFILE_VIBRATION;
-	}
-	switch (row) {
-	case PROFILE_LAYOUT: profile->control_layout = (uint8_t)menu_wrap(profile->control_layout, step, 5); break;
-	case PROFILE_COLOR: profile->armor_color = (uint8_t)menu_wrap(profile->armor_color, step, 8); break;
-	case PROFILE_INVERT: profile->look_inverted ^= 1; break;
-	case PROFILE_SENSITIVITY: profile->look_sensitivity = (uint8_t)menu_wrap(profile->look_sensitivity - 1u, step, 10) + 1u; break;
-	case PROFILE_VIBRATION: profile->vibration ^= 1; break;
-	default: break;
-	}
-}
-
-static unsigned menu_mode_row_count(unsigned game_type)
-{
-	switch (game_type) {
-	case HCU_GAME_CTF: return 7;
-	case HCU_GAME_KING: return 5;
-	case HCU_GAME_ODDBALL: return 10;
-	case HCU_GAME_RACE: return 6;
-	default: return 7; /* Slayer and Team Slayer, including TIME LIMIT. */
-	}
-}
-
-static void menu_adjust_mode_option(hcu_main_menu_state *state, int step)
-{
-	hcu_main_menu_variant *v = &state->session.variant;
-	switch (v->game_type) {
-	case HCU_GAME_CTF:
-		if (state->row == 0) v->ctf_assault ^= 1;
-		else if (state->row == 1) v->ctf_single_flag = (uint8_t)menu_wrap(v->ctf_single_flag, step, 6);
-		else if (state->row == 2) v->ctf_flag_must_reset ^= 1;
-		else if (state->row == 3) v->ctf_flag_at_home ^= 1;
-		else if (state->row == 4) v->score_index = (uint8_t)menu_wrap(v->score_index, step, 5);
-		else if (state->row == 5) v->time_limit = (uint8_t)menu_wrap(v->time_limit, step, 6);
-		break;
-	case HCU_GAME_KING:
-		if (state->row == 0) v->king_moving_hill ^= 1;
-		else if (state->row == 1) v->score_index = (uint8_t)menu_wrap(v->score_index, step, 5);
-		else if (state->row == 2) v->teams ^= 1;
-		else if (state->row == 3) v->time_limit = (uint8_t)menu_wrap(v->time_limit, step, 6);
-		break;
-	case HCU_GAME_ODDBALL:
-		if (state->row == 0) v->oddball_trait_with_ball = (uint8_t)menu_wrap(v->oddball_trait_with_ball, step, 4);
-		else if (state->row == 1) v->oddball_trait_without_ball = (uint8_t)menu_wrap(v->oddball_trait_without_ball, step, 4);
-		else if (state->row == 2) v->oddball_speed_with_ball = (uint8_t)menu_wrap(v->oddball_speed_with_ball, step, 3);
-		else if (state->row == 3) v->oddball_ball_type = (uint8_t)menu_wrap(v->oddball_ball_type, step, 3);
-		else if (state->row == 4) v->oddball_random_start ^= 1;
-		else if (state->row == 5) v->oddball_ball_count = (uint8_t)menu_wrap(v->oddball_ball_count, step, 16);
-		else if (state->row == 6) v->score_index = (uint8_t)menu_wrap(v->score_index, step, 5);
-		else if (state->row == 7) v->teams ^= 1;
-		else if (state->row == 8) v->time_limit = (uint8_t)menu_wrap(v->time_limit, step, 6);
-		break;
-	case HCU_GAME_RACE:
-		if (state->row == 0) v->race_team_scoring = (uint8_t)menu_wrap(v->race_team_scoring, step, 3);
-		else if (state->row == 1) v->race_type = (uint8_t)menu_wrap(v->race_type, step, 3);
-		else if (state->row == 2) v->score_index = (uint8_t)menu_wrap(v->score_index, step, 6);
-		else if (state->row == 3) v->teams ^= 1;
-		else if (state->row == 4) v->time_limit = (uint8_t)menu_wrap(v->time_limit, step, 6);
-		break;
-	default:
-		if (state->row == 0) v->slayer_death_bonus ^= 1;
-		else if (state->row == 1) v->slayer_kill_in_order ^= 1;
-		else if (state->row == 2) v->slayer_kill_penalty ^= 1;
-		else if (state->row == 3) v->score_index = (uint8_t)menu_wrap(v->score_index, step, 5);
-		else if (state->row == 4) v->teams ^= 1;
-		else if (state->row == 5) v->time_limit = (uint8_t)menu_wrap(v->time_limit, step, 6);
-		break;
-	}
-}
-
-static void menu_adjust_player_option(hcu_main_menu_state *state, int step)
-{
-	hcu_main_menu_variant *v = &state->session.variant;
-	switch (state->row) {
-	case PLAYER_LIVES: v->lives = (uint8_t)menu_wrap(v->lives, step, 4); break;
-	case PLAYER_HEALTH: v->maximum_health = (uint8_t)menu_wrap(v->maximum_health, step, 6); break;
-	case PLAYER_SHIELDS: v->shields ^= 1; break;
-	case PLAYER_RESPAWN: v->respawn_time = (uint8_t)menu_wrap(v->respawn_time, step, 4); break;
-	case PLAYER_RESPAWN_GROWTH: v->respawn_growth = (uint8_t)menu_wrap(v->respawn_growth, step, 4); break;
-	case PLAYER_ODD_MAN_OUT: v->odd_man_out ^= 1; break;
-	case PLAYER_INVISIBLE: v->invisible_players ^= 1; break;
-	case PLAYER_SUICIDE_PENALTY: v->suicide_penalty = (uint8_t)menu_wrap(v->suicide_penalty, step, 4); break;
-	default: break;
-	}
-}
-
-static void menu_adjust_item_option(hcu_main_menu_state *state, int step)
-{
-	hcu_main_menu_variant *v = &state->session.variant;
-	switch (state->row) {
-	case ITEM_GRENADES: v->infinite_grenades ^= 1; break;
-	case ITEM_VEHICLES: v->vehicle_set = (uint8_t)menu_wrap(v->vehicle_set, step, 5); break;
-	case ITEM_WEAPONS: v->weapon_set = (uint8_t)menu_wrap(v->weapon_set, step, 11); break;
-	case ITEM_STARTING_EQUIPMENT: v->starting_equipment ^= 1; break;
-	default: break;
-	}
-}
-
-static void menu_adjust_indicator_option(hcu_main_menu_state *state, int step)
-{
-	hcu_main_menu_variant *v = &state->session.variant;
-	switch (state->row) {
-	case INDICATOR_RADAR_DISPLAY: v->radar_display = (uint8_t)menu_wrap(v->radar_display, step, 3); break;
-	case INDICATOR_OTHER_PLAYERS: v->other_players_radar ^= 1; break;
-	case INDICATOR_FRIENDS: v->friends_on_screen ^= 1; break;
-	default: break;
-	}
-}
-
 static int menu_type_row_enabled(unsigned row)
 {
-	/* Online is not implemented yet: shown dim and skipped by the cursor. */
-	return row == HCU_MAIN_MENU_TYPE_SPLIT_SCREEN || row == HCU_MAIN_MENU_TYPE_EDIT_GAMETYPES;
+	return row < HCU_MAIN_MENU_TYPE_ROW_COUNT;
 }
 
 enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 	int up, int down, int left, int right, int confirm, int back)
 {
-	int step = left ? -1 : (right || confirm) ? 1 : 0;
 	if (!state) return HCU_MAIN_MENU_ACTION_NONE;
+	if (hcu_menu_gt_handles(state->page)) {
+		/* The EDIT GAMETYPES flow (the run loop calls hcu_menu_gt_step itself with X, Y and Start as well). */
+		hcu_gt_input in;
+		memset(&in, 0, sizeof(in));
+		in.up = up; in.down = down; in.left = left; in.right = right; in.cross = confirm; in.circle = back;
+		return hcu_menu_gt_step(state, &in);
+	}
+	if (state->page == HCU_MAIN_MENU_PAGE_CONNECT) {
+		/* The run loop feeds each controller to hcu_main_menu_join_event; here the one pad is port 0. */
+		unsigned used;
+		if (confirm && (state->selected_mask & 1u) && hcu_main_menu_join_continue(state))
+			return HCU_MAIN_MENU_ACTION_NONE;
+		used = hcu_main_menu_join_event(state, 0, (left ? HCU_JOIN_LEFT : 0u) | (right ? HCU_JOIN_RIGHT : 0u) |
+			(confirm ? HCU_JOIN_CONFIRM : 0u) | (back ? HCU_JOIN_BACK : 0u));
+		if (back && !(used & HCU_JOIN_USED) && !state->joined_mask) {
+			state->page = HCU_MAIN_MENU_PAGE_TYPE;
+			state->row = state->link_flow ? HCU_MAIN_MENU_TYPE_ONLINE : HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;
+		}
+		return HCU_MAIN_MENU_ACTION_NONE;
+	}
 	if (state->page == HCU_MAIN_MENU_PAGE_TITLE) {
 		if (up) state->item = (uint8_t)menu_wrap(state->item, -1, HCU_MAIN_MENU_ITEM_COUNT);
 		else if (down) state->item = (uint8_t)menu_wrap(state->item, 1, HCU_MAIN_MENU_ITEM_COUNT);
@@ -528,40 +389,27 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 			state->page = HCU_MAIN_MENU_PAGE_TYPE;
 			state->row = HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;
 			break;
-		default: state->page = HCU_MAIN_MENU_PAGE_SETTINGS; break;
+		default: hcu_menu_settings_enter(state); break;
 		}
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
+	/* the retail settings flow (profile picker and its screens) and VIDEO & AUDIO */
+	if (hcu_menu_settings_handles(state->page))
+		return hcu_menu_settings_step(state, up, down, left, right, confirm, back);
 	if (back) {
 		switch (state->page) {
-		case HCU_MAIN_MENU_PAGE_MODE_OPTIONS:
-		case HCU_MAIN_MENU_PAGE_PLAYER_OPTIONS:
-		case HCU_MAIN_MENU_PAGE_ITEM_OPTIONS:
-		case HCU_MAIN_MENU_PAGE_INDICATOR_OPTIONS:
-			state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; break;
-		case HCU_MAIN_MENU_PAGE_GAME_OPTIONS:
-			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT : HCU_MAIN_MENU_PAGE_LOBBY;
-			break;
-		case HCU_MAIN_MENU_PAGE_SAVE_VARIANT:
-			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAME_OPTIONS : HCU_MAIN_MENU_PAGE_LOBBY;
-			break;
 		case HCU_MAIN_MENU_PAGE_TYPE: state->page = HCU_MAIN_MENU_PAGE_TITLE; break;
-		case HCU_MAIN_MENU_PAGE_CONNECT: state->page = HCU_MAIN_MENU_PAGE_TYPE; break;
+		case HCU_MAIN_MENU_PAGE_ONLINE:
+			/* in a joined game's pregame this leaves the game; otherwise it returns to the type list */
+			return hcu_online_menu_step(state, 0, 0, 0, 0, 0, 1);
 		case HCU_MAIN_MENU_PAGE_MAP_SELECT: state->page = HCU_MAIN_MENU_PAGE_CONNECT; break;
 		case HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT:
 			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_TYPE : HCU_MAIN_MENU_PAGE_MAP_SELECT;
 			break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_EDIT: state->page = HCU_MAIN_MENU_PAGE_PROFILE_SELECT; break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_NAME: state->page = HCU_MAIN_MENU_PAGE_PROFILE_EDIT; break;
 		case HCU_MAIN_MENU_PAGE_LOBBY: state->page = HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT; break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_SELECT:
-		case HCU_MAIN_MENU_PAGE_CONTROLS:
-		case HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS:
-			state->page = HCU_MAIN_MENU_PAGE_SETTINGS; break;
 		default: state->page = HCU_MAIN_MENU_PAGE_TITLE; break;
 		}
-		state->row = state->page == HCU_MAIN_MENU_PAGE_PROFILE_SELECT ? state->profile_index :
-			state->page == HCU_MAIN_MENU_PAGE_TYPE ? (state->edit_gametypes ?
+		state->row = state->page == HCU_MAIN_MENU_PAGE_TYPE ? (state->edit_gametypes ?
 				HCU_MAIN_MENU_TYPE_EDIT_GAMETYPES : HCU_MAIN_MENU_TYPE_SPLIT_SCREEN) : 0;
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
@@ -573,28 +421,35 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 			state->row = (uint8_t)row;
 		}
 		if (!confirm || !menu_type_row_enabled(state->row)) return HCU_MAIN_MENU_ACTION_NONE;
+		if (state->row == HCU_MAIN_MENU_TYPE_ONLINE) {
+			/* System link: the controller join (retail's profile pick) first, then the server list. */
+			state->edit_gametypes = 0;
+			state->link_flow = 1;
+			state->page = HCU_MAIN_MENU_PAGE_CONNECT;
+			state->row = 0;
+			state->joined_mask = state->selected_mask = state->guest_mask = 0;
+			state->player_count = 0;
+			return HCU_MAIN_MENU_ACTION_NONE;
+		}
+		state->link_flow = 0;
 		state->edit_gametypes = state->row == HCU_MAIN_MENU_TYPE_EDIT_GAMETYPES;
+		if (state->edit_gametypes) { hcu_menu_gt_enter(state); return HCU_MAIN_MENU_ACTION_NONE; }
 		/* A type edited with the whole list open may not exist on the saved map. */
 		if (!state->edit_gametypes && !menu_selection_supported(state, state->session.variant_index))
 			menu_apply_variant_selection(state, HCU_GAME_SLAYER);
 		state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT : HCU_MAIN_MENU_PAGE_CONNECT;
 		state->row = 0;
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_CONNECT) {
-		if (confirm && !state->player_count) {
-			state->joined_mask |= 1u;
-			state->player_count = 1;
-		} else if (confirm && state->player_count) {
-			state->page = HCU_MAIN_MENU_PAGE_MAP_SELECT;
-			state->row = 0;
+		if (!state->edit_gametypes) {
+			state->joined_mask = state->selected_mask = state->guest_mask = 0;
+			state->player_count = 0;
 		}
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
+	if (state->page == HCU_MAIN_MENU_PAGE_ONLINE)
+		return hcu_online_menu_step(state, up, down, left, right, confirm, back);
 	if (state->page == HCU_MAIN_MENU_PAGE_MAP_SELECT) {
-		if (left || right || up || down) {
-			state->session.map = (uint8_t)menu_wrap(state->session.map, (left || up) ? -1 : 1,
-				HCU_MAIN_MENU_MAP_COUNT);
+		if (left || right) {
+			state->session.map = (uint8_t)menu_wrap(state->session.map, left ? -1 : 1, HCU_MAIN_MENU_MAP_COUNT);
 			if (!menu_selection_supported(state, state->session.variant_index))
 				menu_apply_variant_selection(state, HCU_GAME_SLAYER);
 		}
@@ -602,173 +457,135 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
 	if (state->page == HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT) {
-		if (left || right || up || down)
-			menu_step_variant_selection(state, (left || up) ? -1 : 1);
+		if (left || right)
+			menu_step_variant_selection(state, left ? -1 : 1);
 		if (confirm) {
-			if (state->edit_gametypes) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = 0; }
-			else { state->page = HCU_MAIN_MENU_PAGE_LOBBY; state->row = LOBBY_START; }
+			state->page = HCU_MAIN_MENU_PAGE_LOBBY; state->row = 0;
 		}
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
 	if (state->page == HCU_MAIN_MENU_PAGE_LOBBY) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, LOBBY_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, LOBBY_ROW_COUNT);
-		if ((left || right) && state->row == LOBBY_GAME_TYPE)
-			menu_step_variant_selection(state, left ? -1 : 1);
-		else if ((left || right) && state->row == LOBBY_MAP) {
-			state->session.map = (uint8_t)menu_wrap(state->session.map, left ? -1 : 1,
-				HCU_MAIN_MENU_MAP_COUNT);
-			if (!menu_selection_supported(state, state->session.variant_index))
-				menu_apply_variant_selection(state, HCU_GAME_SLAYER);
-		}
-		if (confirm && state->row == LOBBY_OPTIONS) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = 0; }
-		else if (confirm && state->row == LOBBY_SAVE) { state->page = HCU_MAIN_MENU_PAGE_SAVE_VARIANT; state->row = 0; }
-		else if (confirm && state->row == LOBBY_START && state->player_count)
+		/* The retail pregame: only the teams are chosen here (left/right per pad), then A starts the game. */
+		if (left || right) hcu_main_menu_pregame_team(state, 0, left ? -1 : 1);
+		if (confirm && state->player_count) {
+			hcu_main_menu_variant_sync_team_type(&state->session.variant);
 			return HCU_MAIN_MENU_ACTION_MULTIPLAYER;
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_GAME_OPTIONS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, OPTION_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, OPTION_ROW_COUNT);
-		if (state->row == OPTION_BACK && confirm) {
-			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT : HCU_MAIN_MENU_PAGE_LOBBY;
-			state->row = state->edit_gametypes ? 0 : LOBBY_OPTIONS;
-		}
-		else if (confirm) {
-			if (state->row == OPTION_MODE_RULES) state->page = HCU_MAIN_MENU_PAGE_MODE_OPTIONS;
-			else if (state->row == OPTION_PLAYER) state->page = HCU_MAIN_MENU_PAGE_PLAYER_OPTIONS;
-			else if (state->row == OPTION_ITEMS) state->page = HCU_MAIN_MENU_PAGE_ITEM_OPTIONS;
-			else if (state->row == OPTION_INDICATORS) state->page = HCU_MAIN_MENU_PAGE_INDICATOR_OPTIONS;
-			else if (state->row == OPTION_SAVE) state->page = HCU_MAIN_MENU_PAGE_SAVE_VARIANT;
-			state->row = 0;
 		}
 		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_MODE_OPTIONS) {
-		unsigned count = menu_mode_row_count(state->session.variant.game_type);
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, count);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, count);
-		if (confirm && state->row + 1u == count) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = OPTION_MODE_RULES; }
-		else if (step && state->row + 1u < count) menu_adjust_mode_option(state, step);
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_PLAYER_OPTIONS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, PLAYER_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, PLAYER_ROW_COUNT);
-		if (confirm && state->row == PLAYER_BACK) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = OPTION_PLAYER; }
-		else if (step && state->row != PLAYER_BACK) menu_adjust_player_option(state, step);
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_ITEM_OPTIONS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, ITEM_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, ITEM_ROW_COUNT);
-		if (confirm && state->row == ITEM_BACK) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = OPTION_ITEMS; }
-		else if (step && state->row != ITEM_BACK) menu_adjust_item_option(state, step);
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_INDICATOR_OPTIONS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, INDICATOR_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, INDICATOR_ROW_COUNT);
-		if (confirm && state->row == INDICATOR_BACK) { state->page = HCU_MAIN_MENU_PAGE_GAME_OPTIONS; state->row = OPTION_INDICATORS; }
-		else if (step && state->row != INDICATOR_BACK) menu_adjust_indicator_option(state, step);
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_SAVE_VARIANT) {
-		hcu_main_menu_variant *saved = menu_saved_variants(state);
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, HCU_MAIN_MENU_SAVED_VARIANT_COUNT + 1u);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, HCU_MAIN_MENU_SAVED_VARIANT_COUNT + 1u);
-		if (confirm && state->row < HCU_MAIN_MENU_SAVED_VARIANT_COUNT) {
-			saved[state->row] = state->session.variant;
-			saved[state->row].valid = 1;
-			menu_apply_variant_selection(state, HCU_MAIN_MENU_GAME_TYPE_COUNT + state->row);
-			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAME_OPTIONS : HCU_MAIN_MENU_PAGE_LOBBY;
-			state->row = state->edit_gametypes ? OPTION_SAVE : LOBBY_SAVE;
-		} else if (confirm) {
-			state->page = state->edit_gametypes ? HCU_MAIN_MENU_PAGE_GAME_OPTIONS : HCU_MAIN_MENU_PAGE_LOBBY;
-			state->row = state->edit_gametypes ? OPTION_SAVE : LOBBY_SAVE;
-		}
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_PROFILE_SELECT) {
-		if (up && state->row >= 3u) state->row -= 3u;
-		else if (down && state->row + 3u < HCU_MAIN_MENU_PROFILE_COUNT) state->row += 3u;
-		else if (left && state->row % 3u) --state->row;
-		else if (right && state->row % 3u != 2u) ++state->row;
-		if (confirm && state->row < HCU_MAIN_MENU_PROFILE_COUNT &&
-			(state->profile_present_mask & (1u << state->row))) {
-			state->profile_index = state->row;
-			state->page = HCU_MAIN_MENU_PAGE_PROFILE_EDIT;
-			state->row = 0;
-		}
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_PROFILE_EDIT) {
-		hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, PROFILE_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, PROFILE_ROW_COUNT);
-		if (confirm && state->row == PROFILE_NAME) { state->page = HCU_MAIN_MENU_PAGE_PROFILE_NAME; state->name_cursor = 0; }
-		else if (confirm && state->row == PROFILE_ACTIVE) {
-			state->port_profile[0] = state->profile_index;
-			menu_profile_owner_changed(state);
-		}
-		else if (confirm && state->row == PROFILE_BACK) { state->page = HCU_MAIN_MENU_PAGE_PROFILE_SELECT; state->row = state->profile_index; }
-		else if (step && state->row != PROFILE_NAME) menu_adjust_profile(state, step, 0);
-		(void)profile;
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_PROFILE_NAME) {
-		hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-		if (left) state->name_cursor = (uint8_t)menu_wrap(state->name_cursor, -1, HCU_MAIN_MENU_PROFILE_NAME_LENGTH);
-		else if (right) state->name_cursor = (uint8_t)menu_wrap(state->name_cursor, 1, HCU_MAIN_MENU_PROFILE_NAME_LENGTH);
-		if (up) profile->name[state->name_cursor] = menu_name_character(profile->name[state->name_cursor], 1);
-		else if (down) profile->name[state->name_cursor] = menu_name_character(profile->name[state->name_cursor], -1);
-		if (confirm) { state->page = HCU_MAIN_MENU_PAGE_PROFILE_EDIT; state->row = PROFILE_NAME; }
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_CONTROLS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, CONTROL_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, CONTROL_ROW_COUNT);
-		if (confirm && state->row == CONTROL_BACK) { state->page = HCU_MAIN_MENU_PAGE_SETTINGS; state->row = SETTINGS_CONTROLS; }
-		else if (step && state->row != CONTROL_BACK) menu_adjust_profile(state, step, 1);
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_SETTINGS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, SETTINGS_HUB_ROWS);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, SETTINGS_HUB_ROWS);
-		if (confirm) {
-			unsigned selection = state->row;
-			if (selection == SETTINGS_PROFILES) state->page = HCU_MAIN_MENU_PAGE_PROFILE_SELECT;
-			else if (selection == SETTINGS_CONTROLS) state->page = HCU_MAIN_MENU_PAGE_CONTROLS;
-			else if (selection == SETTINGS_VIDEO) state->page = HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS;
-			else if (selection == SETTINGS_SAVE) return HCU_MAIN_MENU_ACTION_SAVE_SETTINGS;
-			else state->page = HCU_MAIN_MENU_PAGE_TITLE;
-			state->row = state->page == HCU_MAIN_MENU_PAGE_PROFILE_SELECT ? state->profile_index : 0;
-		}
-		return HCU_MAIN_MENU_ACTION_NONE;
-	}
-	if (state->page == HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS) {
-		if (up) state->row = (uint8_t)menu_wrap(state->row, -1, SETTING_ROW_COUNT);
-		else if (down) state->row = (uint8_t)menu_wrap(state->row, 1, SETTING_ROW_COUNT);
-		if (confirm && state->row == SETTING_BACK) { state->page = HCU_MAIN_MENU_PAGE_SETTINGS; state->row = SETTINGS_VIDEO; }
-		else if (step && state->row != SETTING_BACK) menu_adjust_setting(state, step);
 	}
 	return HCU_MAIN_MENU_ACTION_NONE;
 }
 
-int hcu_main_menu_create_profile(hcu_main_menu_state *state)
+static unsigned menu_port_count(const hcu_main_menu_state *state)
 {
-	unsigned slot;
-	if (!state || state->page != HCU_MAIN_MENU_PAGE_PROFILE_SELECT) return 0;
-	slot = state->row;
-	if (slot >= HCU_MAIN_MENU_PROFILE_COUNT ||
-		(state->profile_present_mask & (1u << slot))) return 0;
-	menu_profile_init(&state->profiles[slot], slot);
-	memset(state->saved_variants[slot], 0, sizeof(state->saved_variants[slot]));
-	state->profile_present_mask |= (uint32_t)(1u << slot);
-	state->profile_index = (uint8_t)slot;
-	state->page = HCU_MAIN_MENU_PAGE_PROFILE_EDIT;
+	unsigned count = 0, p;
+	for (p = 0; p < 4u; ++p) count += (state->joined_mask >> p) & 1u;
+	return count;
+}
+
+unsigned hcu_main_menu_join_event(hcu_main_menu_state *state, unsigned port, unsigned events)
+{
+	unsigned bit = 1u << port, result = 0;
+	if (!state || port >= 4u) return 0;
+	if (!(state->joined_mask & bit)) {
+		if (events & HCU_JOIN_CONFIRM) {
+			state->joined_mask |= (uint8_t)bit;
+			state->selected_mask &= (uint8_t)~bit;
+			state->guest_mask &= (uint8_t)~bit;
+			state->player_count = (uint8_t)menu_port_count(state);
+			result = HCU_JOIN_USED;
+		}
+		return result;
+	}
+	if (state->guest_mask & bit) return 0;
+	if (state->selected_mask & bit) {
+		if (events & HCU_JOIN_BACK) { state->selected_mask &= (uint8_t)~bit; result = HCU_JOIN_USED; }
+		return result;
+	}
+	if (events & HCU_JOIN_BACK) {
+		state->joined_mask &= (uint8_t)~bit;
+		state->player_count = (uint8_t)menu_port_count(state);
+		return HCU_JOIN_USED | HCU_JOIN_LEFT_PANEL;
+	}
+	if (events & (HCU_JOIN_LEFT | HCU_JOIN_RIGHT)) {
+		unsigned old = state->port_profile[port];
+		if (events & HCU_JOIN_LEFT)
+			state->port_profile[port] = (uint8_t)menu_wrap(state->port_profile[port], -1, HCU_MAIN_MENU_PROFILE_COUNT);
+		if (events & HCU_JOIN_RIGHT)
+			state->port_profile[port] = (uint8_t)menu_wrap(state->port_profile[port], 1, HCU_MAIN_MENU_PROFILE_COUNT);
+		if (port == 0 && old != state->port_profile[port]) menu_profile_owner_changed(state);
+		result |= HCU_JOIN_USED;
+	}
+	if (events & HCU_JOIN_CONFIRM) {
+		state->selected_mask |= (uint8_t)bit;
+		result |= HCU_JOIN_USED | HCU_JOIN_SELECTED;
+	}
+	return result;
+}
+
+int hcu_main_menu_join_continue(hcu_main_menu_state *state)
+{
+	if (!state || !state->joined_mask ||
+		(state->selected_mask & state->joined_mask) != state->joined_mask) return 0;
+	state->player_count = (uint8_t)menu_port_count(state);
+	if (state->link_flow) {
+		/* A system link game has one local player: the first controller that joined, as local player 0. */
+		unsigned p = 0;
+		while (p < 3u && !((state->joined_mask >> p) & 1u)) ++p;
+		state->port_profile[0] = state->port_profile[p];
+		state->joined_mask = state->selected_mask = 1u;
+		state->guest_mask = 0;
+		state->player_count = 1;
+		state->page = HCU_MAIN_MENU_PAGE_ONLINE;
+		state->row = 0;
+		hcu_online_menu_enter(state);
+		return 1;
+	}
+	state->page = HCU_MAIN_MENU_PAGE_MAP_SELECT;
 	state->row = 0;
 	return 1;
+}
+
+void hcu_main_menu_pregame_team(hcu_main_menu_state *state, unsigned port, int step)
+{
+	(void)step;
+	if (!state || port >= 4u || !state->session.variant.teams) return;
+	state->port_team[port] ^= 1u;
+}
+
+unsigned hcu_main_menu_retail_color(unsigned armor_color)
+{
+	static const uint8_t retail[8] = { 0, 2, 3, 6, 11, 8, 5, 7 };
+	return retail[armor_color % 8u];
+}
+
+void hcu_main_menu_fill_players(const hcu_main_menu_state *state, hcu_chain_player_cfg *out, unsigned *count)
+{
+	unsigned mask, p, n = 0;
+	for (p = 0; p < HCU_CHAIN_PLAYER_MAX; ++p) hcu_chain_player_cfg_default(&out[p]);
+	if (count) *count = 0;
+	if (!state) return;
+	/* A launch with no joined controller (the online browser) is one player on port 0. */
+	mask = state->joined_mask ? state->joined_mask : 1u;
+	for (p = 0; p < 4u && n < HCU_CHAIN_PLAYER_MAX; ++p) {
+		hcu_chain_player_cfg *cfg = &out[n];
+		if (!((mask >> p) & 1u)) continue;
+		if (!((state->guest_mask >> p) & 1u)) {
+			const hcu_main_menu_profile *profile = &state->profiles[state->port_profile[p] % HCU_MAIN_MENU_PROFILE_COUNT];
+			cfg->color = profile->color < HCU_CHAIN_PLAYER_COLOR_COUNT ? profile->color : 0u;
+			cfg->button_preset = profile->button_preset < HCU_MAIN_MENU_BUTTON_PRESETS ? profile->button_preset : 0u;
+			cfg->joystick_preset = profile->joystick_preset < HCU_MAIN_MENU_JOYSTICK_PRESETS ? profile->joystick_preset : 0u;
+			cfg->look_sensitivity = profile->look_sensitivity >= 1u && profile->look_sensitivity <= 10u ?
+				profile->look_sensitivity : 3u;
+			cfg->invert_look = profile->invert_look ? 1u : 0u;
+			cfg->vibration_disabled = profile->vibration ? 0u : 1u;
+			cfg->invert_flight = profile->invert_flight ? 1u : 0u;
+			cfg->auto_center = profile->auto_center ? 1u : 0u;
+		}
+		cfg->team = state->session.variant.teams ? (uint8_t)(state->port_team[p] & 1u) : 0u;
+		++n;
+	}
+	if (count) *count = n;
 }
 
 #if !defined(__mips__)
@@ -966,6 +783,7 @@ int hcu_main_menu_describe_prompt(const char *prompt, char *out, size_t out_size
 #include <gs_psm.h>
 #include <kernel.h>
 #include <timer.h>
+#include <delaythread.h>
 #include <libmc.h>
 #include <loadfile.h>
 #include <math.h>
@@ -1074,53 +892,34 @@ static int menu_ring_mesh_import(const uint8_t *blob, size_t bytes, int copy)
 #define MENU_FONT_BYTES (TEXT_ATLAS_W * TEXT_ATLAS_H)
 #define MENU_CLUT_BYTES (256u * sizeof(uint32_t))
 #define MENU_PAGE_WORDS 2048u
-#define MENU_RING_INNER_PAGE 0u    /* 1024x128 T8: 16 pages */
-#define MENU_MAP_PAGE 16u           /* 512x256:  32 pages */
-#define MENU_TYPE_PAGE 48u          /* 256x256:  16 pages */
-#define MENU_FONT_PAGE 64u
-#define MENU_CLUT_PAGE 65u
-#define MENU_RING_OUTER_PAGE 66u    /* 1024x512 T8: 64 pages */
-#define MENU_LOGO_PAGE 130u         /* 512x128:  16 pages */
-#define MENU_BUTTONS_PAGE 146u      /* 256x256:  16 pages */
-#define MENU_PLANET_PAGE 162u       /* 512x512 T8: 32 pages, 162..193 */
-/* The glyph atlas is 256x16 PSMCT16: four pages wide and one page tall, so it occupies 194..197. video_init leaves
- * 288 pages after the frame and Z buffers. */
-#define MENU_GLYPH_PAGE 194u
+/* GS texture pages after the frame and Z buffers (video->tex_base), 288 in all. Background and glyphs first, then the
+ * retail front-end layer (hcu_menu_ui): font atlases, their shared alpha palette, the palette slots and the pool the
+ * screens' frames are uploaded into when a screen is entered. */
+#define MENU_RING_INNER_PAGE 0u     /* 1024x128 T8: 16 pages */
+#define MENU_RING_OUTER_PAGE 16u    /* 1024x512 T8: 64 pages */
+#define MENU_PLANET_PAGE 80u        /* 512x512 T8: 32 pages, 80..111 */
+/* The glyph atlas is 256x16 PSMCT16: four pages wide and one page tall. */
+#define MENU_GLYPH_PAGE 112u
 #define MENU_GLYPH_PAGES 4u
-#define MENU_SPACE_PAGE 198u        /* 128x128 CT16: 4 pages */
-#define MENU_STARS_PAGE 202u        /* 256x256 T8: 8 pages */
-#define MENU_GALAXY_PAGE 210u       /* 1024x128 T8: 16 pages */
-#define MENU_HD_CLUT_PAGE 226u      /* five 16x16 CT32 palettes: ring inner, ring outer, planet, stars, galaxy */
+#define MENU_SPACE_PAGE 116u        /* 128x128 CT16: 4 pages */
+#define MENU_STARS_PAGE 120u        /* 256x256 T8: 8 pages */
+#define MENU_GALAXY_PAGE 128u       /* 1024x128 T8: 16 pages */
+#define MENU_HD_CLUT_PAGE 144u      /* five 16x16 CT32 palettes: ring inner, ring outer, planet, stars, galaxy */
 #define MENU_HD_CLUT_WORDS 256u
 #define MENU_HD_CLUT(n) (MENU_HD_CLUT_PAGE * MENU_PAGE_WORDS + (n) * MENU_HD_CLUT_WORDS)
-/* Retail multiplayer screen art, packed by tools/build_hcu_menu_assets.py as PSMT8 with two palettes. The header
- * atlas is 384x480 (ten 384x48 headers, 3 pages wide, 8 tall) and the panel atlas is 256x896 (seven 256x128
- * pictures, 2 pages wide, 14 tall). Both palettes share the page after them. */
-#define MENU_UI_HEADER_PAGE (MENU_HD_CLUT_PAGE + 1u)
-#define MENU_UI_HEADER_W 384u
-#define MENU_UI_HEADER_H 48u
-#define MENU_UI_HEADER_COUNT 10u
-#define MENU_UI_HEADER_PAGES 24u
-#define MENU_UI_PANEL_PAGE (MENU_UI_HEADER_PAGE + MENU_UI_HEADER_PAGES)
-#define MENU_UI_PANEL_W 256u
-#define MENU_UI_PANEL_H 128u
-#define MENU_UI_PANEL_COUNT 7u
-#define MENU_UI_PANEL_PAGES 28u
-#define MENU_UI_CLUT_PAGE (MENU_UI_PANEL_PAGE + MENU_UI_PANEL_PAGES)
-#define MENU_UI_CLUT_WORDS 256u  /* one 16x16 CT32 palette */
-#define MENU_UI_HEADER_BYTES (MENU_UI_HEADER_W * MENU_UI_HEADER_H * MENU_UI_HEADER_COUNT)
-#define MENU_UI_PANEL_BYTES (MENU_UI_PANEL_W * MENU_UI_PANEL_H * MENU_UI_PANEL_COUNT)
-#define MENU_MP_UI_BYTES (16u + 2u * 1024u + MENU_UI_HEADER_BYTES + MENU_UI_PANEL_BYTES)
-#define MENU_TEXTURE_PAGES (MENU_UI_CLUT_PAGE + 1u)
-enum {
-	MENU_HEADER_TYPE, MENU_HEADER_PROFILE, MENU_HEADER_MAP, MENU_HEADER_GAMETYPE, MENU_HEADER_SET_OPTIONS,
-	MENU_HEADER_RULES, MENU_HEADER_PLAYER, MENU_HEADER_ITEMS, MENU_HEADER_INDICATORS, MENU_HEADER_PLAYERS
-};
-enum {
-	MENU_PANEL_SPLIT, MENU_PANEL_GAMETYPES, MENU_PANEL_RULES, MENU_PANEL_PLAYER, MENU_PANEL_ITEMS,
-	MENU_PANEL_INDICATORS, MENU_PANEL_SAVE
-};
-static int s_menu_mp_ui; /* 1 once the package carried the retail multiplayer art */
+#define MENU_FONT_PAGE 145u         /* the 5x7 debug font the not yet migrated pages still use */
+#define MENU_CLUT_PAGE 146u
+#define MENU_UI_FONT_PAGE 147u      /* the retail font atlases */
+#define MENU_UI_FONT_PAGES 8u
+#define MENU_UI_FONT_CLUT_PAGE 155u
+#define MENU_UI_CLUT_PAGE 156u      /* palette slots, 8 to a page */
+#define MENU_UI_CLUT_SLOTS 48u
+#define MENU_UI_POOL_PAGE 162u
+#define MENU_UI_POOL_PAGES 126u
+#define MENU_TEXTURE_PAGES (MENU_UI_POOL_PAGE + MENU_UI_POOL_PAGES)
+/* menu_textures.bin still carries the old map, game type, logo and button atlases and the multiplayer art block
+ * (tools/build_hcu_menu_assets.py); they are skipped, not uploaded. */
+#define MENU_MP_UI_BYTES (16u + 2u * 1024u + 384u * 48u * 10u + 256u * 128u * 7u)
 
 static float s_menu_camera_points[MENU_CAMERA_COUNT][10];
 static float s_menu_ring_position[3];
@@ -1278,9 +1077,16 @@ static void menu_camera_update(unsigned frame)
 #define MENU_GLYPH_BYTES (MENU_GLYPH_W * MENU_GLYPH_H * 2u)
 #define MENU_SPACE_BYTES (128u * 128u * 2u)
 _Static_assert(MENU_GLYPH_W == 256u && MENU_GLYPH_H == 16u, "glyph atlas page fit");
+_Static_assert(MENU_RING_OUTER_PAGE == MENU_RING_INNER_PAGE + 16u && MENU_PLANET_PAGE == MENU_RING_OUTER_PAGE + 64u,
+	"planet follows the ring textures");
 _Static_assert(MENU_GLYPH_PAGE == MENU_PLANET_PAGE + 32u, "glyph page follows the planet");
 _Static_assert(MENU_TEXTURE_PAGES <= 288u, "menu textures fit the video memory left after the frame and Z buffers");
 _Static_assert(MENU_SPACE_PAGE == MENU_GLYPH_PAGE + MENU_GLYPH_PAGES, "space page follows glyph atlas");
+_Static_assert(MENU_STARS_PAGE == MENU_SPACE_PAGE + 4u && MENU_GALAXY_PAGE == MENU_STARS_PAGE + 8u &&
+	MENU_HD_CLUT_PAGE == MENU_GALAXY_PAGE + 16u, "sky textures follow the glyph atlas");
+_Static_assert(MENU_UI_FONT_PAGE == MENU_CLUT_PAGE + 1u && MENU_UI_FONT_CLUT_PAGE == MENU_UI_FONT_PAGE + MENU_UI_FONT_PAGES &&
+	MENU_UI_CLUT_PAGE == MENU_UI_FONT_CLUT_PAGE + 1u && MENU_UI_POOL_PAGE == MENU_UI_CLUT_PAGE + MENU_UI_CLUT_SLOTS / 8u,
+	"the front-end layer's pages are contiguous");
 #define MENU_PAD_UP 0x0010u
 #define MENU_PAD_RIGHT 0x0020u
 #define MENU_PAD_DOWN 0x0040u
@@ -1308,6 +1114,19 @@ static int s_menu_widescreen = 1;
 static unsigned s_selected_render_profile = 3u;
 static unsigned s_selected_fov = 90u;
 
+static hcu_chain_player_cfg s_selected_players[HCU_CHAIN_PLAYER_MAX];
+static unsigned s_selected_player_count;
+
+void hcu_main_menu_selected_players(hcu_chain_player_cfg out[HCU_CHAIN_PLAYER_MAX], unsigned *count)
+{
+	unsigned i;
+	for (i = 0; i < HCU_CHAIN_PLAYER_MAX; ++i) {
+		if (i < s_selected_player_count) out[i] = s_selected_players[i];
+		else hcu_chain_player_cfg_default(&out[i]);
+	}
+	if (count) *count = s_selected_player_count ? s_selected_player_count : 1u;
+}
+
 const hcu_main_menu_session *hcu_main_menu_selected_session(void)
 {
 	return &s_selected_session;
@@ -1323,33 +1142,9 @@ unsigned hcu_main_menu_selected_fov(void)
 	return s_selected_fov >= 60u && s_selected_fov <= 120u ? s_selected_fov : 90u;
 }
 
-#define MENU_PROFILE_MAGIC 0x32525048u /* HPR2 */
 #define MENU_SYSTEM_MAGIC 0x32535948u /* HYS2 */
 #define MENU_SAVE_VERSION 2u
-#define MENU_PROFILE_VERSION 4u
-/* time_limit is the last byte of each variant. A version-3 file is this
- * record minus one byte per saved slot. */
-#define MENU_VARIANT_V3_BYTES (sizeof(hcu_main_menu_variant) - 1u)
-#define MENU_PROFILE_V3_BYTES (sizeof(menu_profile_record) - HCU_MAIN_MENU_SAVED_VARIANT_COUNT)
-typedef char menu_variant_time_is_last[(offsetof(hcu_main_menu_variant, time_limit) + 1u
-	== sizeof(hcu_main_menu_variant)) ? 1 : -1];
-
-typedef struct menu_profile_record {
-	uint32_t magic;
-	uint32_t version;
-	uint32_t checksum;
-	uint32_t profile_slot;
-	hcu_main_menu_profile profile;
-	hcu_main_menu_variant variants[HCU_MAIN_MENU_SAVED_VARIANT_COUNT];
-	uint8_t reserved[32];
-} menu_profile_record;
-
-typedef struct menu_profile_legacy_record {
-	uint32_t magic, version, checksum, profile_slot;
-	hcu_main_menu_profile profile;
-	hcu_main_menu_variant variants[4];
-	uint8_t reserved[32];
-} menu_profile_legacy_record;
+/* The profile records (PROFILEn.DAT, versions 2 to 5) are encoded and decoded by hcu_menu_settings.c. */
 
 typedef struct menu_system_record {
 	uint32_t magic;
@@ -1359,9 +1154,15 @@ typedef struct menu_system_record {
 	uint8_t reserved[42];
 } menu_system_record;
 
-static menu_profile_record s_menu_profile_save __attribute__((aligned(64)));
+static uint8_t s_menu_profile_save[(HCU_MENU_PROFILE_RECORD_BYTES + 63u) & ~63u] __attribute__((aligned(64)));
 static menu_system_record s_menu_system_save __attribute__((aligned(64)));
 static int s_menu_mc_ready;
+/* libmc takes the PS2 file I/O open flags, not newlib's: newlib's O_RDONLY is 0 and O_WRONLY 1, which libmc reads as "no
+ * access" and "read only", so reads failed with -5 and writes created empty files. */
+#define MENU_MC_READ 0x0001
+#define MENU_MC_WRITE 0x0002
+#define MENU_MC_CREATE 0x0200
+#define MENU_MC_TRUNCATE 0x0400
 static int s_menu_mc_checked;
 
 static uint32_t menu_save_checksum(const void *record, size_t size)
@@ -1377,9 +1178,24 @@ static uint32_t menu_save_checksum(const void *record, size_t size)
 
 static int menu_mc_sync_result(int request)
 {
-	int result = -1;
-	if (request < 0 || mcSync(MC_WAIT, NULL, &result) < 0) return -1;
-	return result;
+	int result = -1, command = 0;
+	unsigned waited_ms = 0;
+	if (request < 0)
+		return -1;
+	/* mcGetInfo never returns while the telemetry OPL's network stack is
+	 * resident. Two seconds is enough for a live card; the boot watchdog
+	 * fires at ten. -200 fails the existing "not a PS2 card" check. */
+	while (waited_ms < 2000u) {
+		int ready = mcSync(MC_NOWAIT, &command, &result);
+		if (ready < 0)
+			return -1;
+		if (ready > 0)
+			return result;
+		DelayThread(1000);
+		waited_ms++;
+	}
+	printf("HALO_PS2_LOCAL main-menu-memory-card-timeout\n");
+	return -200;
 }
 
 static int menu_storage_ready(void)
@@ -1391,9 +1207,15 @@ static int menu_storage_ready(void)
 	 * additive and failure is non-fatal (the menu still keeps session data). */
 	(void)SifLoadModule("rom0:XMCMAN", 0, NULL);
 	(void)SifLoadModule("rom0:XMCSERV", 0, NULL);
-	if (mcInit(MC_TYPE_XMC) < 0) return 0;
+	if (mcInit(MC_TYPE_XMC) < 0) {
+		printf("HALO_PS2_LOCAL main-menu-memory-card-init-failed\n");
+		return 0;
+	}
 	result = menu_mc_sync_result(mcGetInfo(0, 0, &type, &free_clusters, &formatted));
-	if (result < -1 || type != MC_TYPE_PS2) return 0;
+	if (result < -1 || type != MC_TYPE_PS2) {
+		printf("HALO_PS2_LOCAL main-menu-memory-card-absent result=%d type=%d\n", result, type);
+		return 0;
+	}
 	s_menu_mc_ready = 1;
 	printf("HALO_PS2_LOCAL main-menu-memory-card-ready free=%d formatted=%d\n",
 		free_clusters, formatted);
@@ -1425,17 +1247,6 @@ static void menu_sanitize_variant(hcu_main_menu_variant *v)
 	v->time_limit %= 6;
 }
 
-static void menu_sanitize_profile(hcu_main_menu_profile *profile, unsigned index)
-{
-	profile->name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH] = '\0';
-	if (profile->control_layout >= 5) profile->control_layout = 0;
-	if (profile->armor_color >= 8) profile->armor_color = (uint8_t)index;
-	profile->look_inverted = profile->look_inverted != 0;
-	if (profile->look_sensitivity < 1 || profile->look_sensitivity > 10)
-		profile->look_sensitivity = 5;
-	profile->vibration = profile->vibration != 0;
-}
-
 static void menu_profile_path(char *path, size_t size, unsigned profile)
 {
 	snprintf(path, size, "/HALOPS2/PROFILE%u.DAT", profile + 1u);
@@ -1443,47 +1254,79 @@ static void menu_profile_path(char *path, size_t size, unsigned profile)
 
 static int menu_storage_load_profile(hcu_main_menu_state *state, unsigned p)
 {
-	unsigned v; int fd, read_bytes; char path[32];
+	unsigned v, version; int fd, read_bytes; char path[32];
+	hcu_main_menu_profile profile; hcu_main_menu_variant variants[HCU_MAIN_MENU_SAVED_VARIANT_COUNT];
 	if (p >= HCU_MAIN_MENU_PROFILE_COUNT || !menu_storage_ready()) return 0;
-		menu_profile_path(path, sizeof(path), p);
-		fd = menu_mc_sync_result(mcOpen(0, 0, path, O_RDONLY));
-		if (fd < 0) return 0;
-		read_bytes = menu_mc_sync_result(mcRead(fd, &s_menu_profile_save, sizeof(s_menu_profile_save)));
-		(void)menu_mc_sync_result(mcClose(fd));
-		if (s_menu_profile_save.magic != MENU_PROFILE_MAGIC ||
-			s_menu_profile_save.profile_slot != p) return 0;
-		if (read_bytes == (int)sizeof(s_menu_profile_save) &&
-			s_menu_profile_save.version == MENU_PROFILE_VERSION &&
-			s_menu_profile_save.checksum == menu_save_checksum(&s_menu_profile_save, sizeof(s_menu_profile_save))) {
-			state->profiles[p] = s_menu_profile_save.profile;
-			memcpy(state->saved_variants[p], s_menu_profile_save.variants,
-				sizeof(state->saved_variants[p]));
-		} else if (read_bytes == (int)MENU_PROFILE_V3_BYTES &&
-			s_menu_profile_save.version == 3u &&
-			s_menu_profile_save.checksum == menu_save_checksum(&s_menu_profile_save, MENU_PROFILE_V3_BYTES)) {
-			const uint8_t *raw = (const uint8_t *)&s_menu_profile_save;
-			const uint8_t *src = raw + 16u + sizeof(hcu_main_menu_profile);
-			unsigned slot;
-			state->profiles[p] = s_menu_profile_save.profile;
-			memset(state->saved_variants[p], 0, sizeof(state->saved_variants[p]));
-			for (slot = 0; slot < HCU_MAIN_MENU_SAVED_VARIANT_COUNT; ++slot)
-				memcpy(&state->saved_variants[p][slot],
-					src + slot * MENU_VARIANT_V3_BYTES, MENU_VARIANT_V3_BYTES);
-		} else if (read_bytes == (int)sizeof(menu_profile_legacy_record)) {
-			const menu_profile_legacy_record *old = (const menu_profile_legacy_record *)&s_menu_profile_save;
-			if (old->version != MENU_SAVE_VERSION ||
-				old->checksum != menu_save_checksum(old, sizeof(*old))) return 0;
-			state->profiles[p] = old->profile;
-			memset(state->saved_variants[p], 0, sizeof(state->saved_variants[p]));
-			memcpy(state->saved_variants[p], old->variants, sizeof(old->variants));
-		} else return 0;
-		state->profile_present_mask |= (uint32_t)(1u << p);
-		menu_sanitize_profile(&state->profiles[p], p);
-		for (v = 0; v < HCU_MAIN_MENU_SAVED_VARIANT_COUNT; ++v)
-			menu_sanitize_variant(&state->saved_variants[p][v]);
-		printf("HALO_PS2_LOCAL profile-loaded slot=%u bytes=%u\n", p + 1u,
-			(unsigned)sizeof(s_menu_profile_save));
-		return 1;
+	menu_profile_path(path, sizeof(path), p);
+	fd = menu_mc_sync_result(mcOpen(0, 0, path, MENU_MC_READ));
+	if (fd < 0) {
+		if (p == 0) printf("HALO_PS2_LOCAL profile-load-open slot=1 result=%d\n", fd);
+		return 0;
+	}
+	read_bytes = menu_mc_sync_result(mcRead(fd, s_menu_profile_save, sizeof(s_menu_profile_save)));
+	(void)menu_mc_sync_result(mcClose(fd));
+	if (read_bytes <= 0) {
+		printf("HALO_PS2_LOCAL profile-load-read slot=%u result=%d\n", p + 1u, read_bytes);
+		return 0;
+	}
+	version = hcu_menu_profile_record_decode(s_menu_profile_save, (size_t)read_bytes, p, &profile, variants);
+	if (!version) {
+		printf("HALO_PS2_LOCAL profile-load-decode-failed slot=%u bytes=%d\n", p + 1u, read_bytes);
+		return 0;
+	}
+	state->profiles[p] = profile;
+	memcpy(state->saved_variants[p], variants, sizeof(state->saved_variants[p]));
+	state->profile_present_mask |= (uint32_t)(1u << p);
+	for (v = 0; v < HCU_MAIN_MENU_SAVED_VARIANT_COUNT; ++v)
+		menu_sanitize_variant(&state->saved_variants[p][v]);
+	printf("HALO_PS2_LOCAL profile-loaded slot=%u version=%u bytes=%d\n", p + 1u, version, read_bytes);
+	return 1;
+}
+
+/* The names of the saved game types (EDIT GAMETYPES), one file for all profiles next to the profile records. */
+#define MENU_GTNAMES_MAGIC 0x4E544748u /* HGTN */
+typedef struct menu_gtnames_record {
+	uint32_t magic, version, checksum;
+	char names[HCU_MAIN_MENU_PROFILE_COUNT][HCU_MAIN_MENU_SAVED_VARIANT_COUNT][HCU_MAIN_MENU_GAMETYPE_NAME_LENGTH + 1];
+} menu_gtnames_record;
+static menu_gtnames_record s_menu_gtnames_save __attribute__((aligned(64)));
+static char s_kept_gtnames[HCU_MAIN_MENU_PROFILE_COUNT][HCU_MAIN_MENU_SAVED_VARIANT_COUNT]
+	[HCU_MAIN_MENU_GAMETYPE_NAME_LENGTH + 1];
+
+static void menu_storage_load_gt_names(hcu_main_menu_state *state)
+{
+	int fd, read_bytes;
+	unsigned p, s;
+	if (!menu_storage_ready()) return;
+	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/GTNAMES.DAT", MENU_MC_READ));
+	if (fd < 0) return;
+	read_bytes = menu_mc_sync_result(mcRead(fd, &s_menu_gtnames_save, sizeof(s_menu_gtnames_save)));
+	(void)menu_mc_sync_result(mcClose(fd));
+	if (read_bytes != (int)sizeof(s_menu_gtnames_save) || s_menu_gtnames_save.magic != MENU_GTNAMES_MAGIC ||
+		s_menu_gtnames_save.version != 1u ||
+		s_menu_gtnames_save.checksum != menu_save_checksum(&s_menu_gtnames_save, sizeof(s_menu_gtnames_save))) return;
+	memcpy(state->gt.names, s_menu_gtnames_save.names, sizeof(state->gt.names));
+	for (p = 0; p < HCU_MAIN_MENU_PROFILE_COUNT; ++p)
+		for (s = 0; s < HCU_MAIN_MENU_SAVED_VARIANT_COUNT; ++s)
+			state->gt.names[p][s][HCU_MAIN_MENU_GAMETYPE_NAME_LENGTH] = '\0';
+}
+
+static void menu_storage_save_gt_names(const hcu_main_menu_state *state)
+{
+	int fd, written;
+	if (!menu_storage_ready()) return;
+	memset(&s_menu_gtnames_save, 0, sizeof(s_menu_gtnames_save));
+	s_menu_gtnames_save.magic = MENU_GTNAMES_MAGIC;
+	s_menu_gtnames_save.version = 1u;
+	memcpy(s_menu_gtnames_save.names, state->gt.names, sizeof(s_menu_gtnames_save.names));
+	s_menu_gtnames_save.checksum = menu_save_checksum(&s_menu_gtnames_save, sizeof(s_menu_gtnames_save));
+	(void)menu_mc_sync_result(mcMkDir(0, 0, "/HALOPS2"));
+	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/GTNAMES.DAT", MENU_MC_WRITE | MENU_MC_CREATE | MENU_MC_TRUNCATE));
+	if (fd < 0) { printf("HALO_PS2_FAIL gametype-names-save open=%d\n", fd); return; }
+	written = menu_mc_sync_result(mcWrite(fd, &s_menu_gtnames_save, sizeof(s_menu_gtnames_save)));
+	(void)menu_mc_sync_result(mcFlush(fd)); (void)menu_mc_sync_result(mcClose(fd));
+	printf("HALO_PS2_LOCAL gametype-names-save result=%d bytes=%u\n", written == (int)sizeof(s_menu_gtnames_save),
+		(unsigned)sizeof(s_menu_gtnames_save));
 }
 
 static void menu_storage_load(hcu_main_menu_state *state)
@@ -1492,7 +1335,8 @@ static void menu_storage_load(hcu_main_menu_state *state)
 	if (!menu_storage_ready()) return;
 	for (p = 0; p < HCU_MAIN_MENU_PROFILE_COUNT; ++p)
 		(void)menu_storage_load_profile(state, p);
-	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/SYSTEM.DAT", O_RDONLY));
+	menu_storage_load_gt_names(state);
+	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/SYSTEM.DAT", MENU_MC_READ));
 	if (fd >= 0) {
 		read_bytes = menu_mc_sync_result(mcRead(fd, &s_menu_system_save, sizeof(s_menu_system_save)));
 		(void)menu_mc_sync_result(mcClose(fd));
@@ -1511,39 +1355,49 @@ static void menu_storage_load(hcu_main_menu_state *state)
 			state->subtitles = s_menu_system_save.settings[8] != 0;
 			state->fov = s_menu_system_save.settings[9] >= MENU_FOV_MIN && s_menu_system_save.settings[9] <= MENU_FOV_MAX &&
 				!(s_menu_system_save.settings[9] % MENU_FOV_STEP) ? s_menu_system_save.settings[9] : MENU_FOV_DEFAULT;
+			if (s_menu_system_save.reserved[0]) {
+				unsigned port;
+				memcpy(state->link_host, s_menu_system_save.reserved, 15);
+				state->link_host[15] = '\0';
+				port = (unsigned)s_menu_system_save.reserved[16] |
+					((unsigned)s_menu_system_save.reserved[17] << 8);
+				if (port) state->link_port = (uint16_t)port;
+			}
 		}
 	}
 }
 
 static void menu_storage_save_profile(const hcu_main_menu_state *state, unsigned p)
 {
-	int fd, written; char path[32];
+	int fd, written; char path[32]; size_t bytes;
 	if (!menu_storage_ready() || p >= HCU_MAIN_MENU_PROFILE_COUNT) return;
-	memset(&s_menu_profile_save, 0, sizeof(s_menu_profile_save));
-	s_menu_profile_save.magic = MENU_PROFILE_MAGIC;
-	s_menu_profile_save.version = MENU_PROFILE_VERSION;
-	s_menu_profile_save.profile_slot = p;
-	s_menu_profile_save.profile = state->profiles[p];
-	memcpy(s_menu_profile_save.variants, state->saved_variants[p],
-		sizeof(s_menu_profile_save.variants));
-	s_menu_profile_save.checksum = menu_save_checksum(&s_menu_profile_save, sizeof(s_menu_profile_save));
+	bytes = hcu_menu_profile_record_encode(s_menu_profile_save, sizeof(s_menu_profile_save), p, &state->profiles[p],
+		state->saved_variants[p]);
+	if (!bytes) return;
 	(void)menu_mc_sync_result(mcMkDir(0, 0, "/HALOPS2"));
 	menu_profile_path(path, sizeof(path), p);
-	fd = menu_mc_sync_result(mcOpen(0, 0, path, O_WRONLY | O_CREAT | O_TRUNC));
+	fd = menu_mc_sync_result(mcOpen(0, 0, path, MENU_MC_WRITE | MENU_MC_CREATE | MENU_MC_TRUNCATE));
 	if (fd < 0) { printf("HALO_PS2_FAIL profile-save slot=%u open=%d\n", p + 1u, fd); return; }
-	written = menu_mc_sync_result(mcWrite(fd, &s_menu_profile_save, sizeof(s_menu_profile_save)));
+	written = menu_mc_sync_result(mcWrite(fd, s_menu_profile_save, (unsigned)bytes));
 	(void)menu_mc_sync_result(mcFlush(fd)); (void)menu_mc_sync_result(mcClose(fd));
-	printf("HALO_PS2_LOCAL profile-save slot=%u result=%d bytes=%u\n", p + 1u,
-		written == (int)sizeof(s_menu_profile_save), (unsigned)sizeof(s_menu_profile_save));
+	printf("HALO_PS2_LOCAL profile-save slot=%u result=%d bytes=%u\n", p + 1u, written == (int)bytes, (unsigned)bytes);
 }
 
-static int menu_storage_save(const hcu_main_menu_state *state)
+static void menu_storage_delete_profile(unsigned p)
 {
-	unsigned p; int fd, written;
+	char path[32]; int result;
+	if (!menu_storage_ready() || p >= HCU_MAIN_MENU_PROFILE_COUNT) return;
+	menu_profile_path(path, sizeof(path), p);
+	result = menu_mc_sync_result(mcDelete(0, 0, path));
+	printf("HALO_PS2_LOCAL profile-delete slot=%u result=%d\n", p + 1u, result);
+}
+
+/* SYSTEM.DAT alone: the video and audio settings and the link address, never a profile. */
+static int menu_storage_save_system(const hcu_main_menu_state *state)
+{
+	int fd, written;
 	if (!menu_storage_ready()) return 0;
-	for (p = 0; p < HCU_MAIN_MENU_PROFILE_COUNT; ++p)
-		if (state->profile_present_mask & (1u << p))
-			menu_storage_save_profile(state, p);
+	(void)menu_mc_sync_result(mcMkDir(0, 0, "/HALOPS2"));
 	memset(&s_menu_system_save, 0, sizeof(s_menu_system_save));
 	s_menu_system_save.magic = MENU_SYSTEM_MAGIC; s_menu_system_save.version = MENU_SAVE_VERSION;
 	s_menu_system_save.settings[0] = state->resolution; s_menu_system_save.settings[1] = state->animation_rate;
@@ -1552,8 +1406,11 @@ static int menu_storage_save(const hcu_main_menu_state *state)
 	s_menu_system_save.settings[6] = state->hud_inset; s_menu_system_save.settings[7] = state->fps_counter;
 	s_menu_system_save.settings[8] = state->subtitles;
 	s_menu_system_save.settings[9] = state->fov;
+	memcpy(s_menu_system_save.reserved, state->link_host, 15);
+	s_menu_system_save.reserved[16] = (uint8_t)state->link_port;
+	s_menu_system_save.reserved[17] = (uint8_t)(state->link_port >> 8);
 	s_menu_system_save.checksum = menu_save_checksum(&s_menu_system_save, sizeof(s_menu_system_save));
-	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/SYSTEM.DAT", O_WRONLY | O_CREAT | O_TRUNC));
+	fd = menu_mc_sync_result(mcOpen(0, 0, "/HALOPS2/SYSTEM.DAT", MENU_MC_WRITE | MENU_MC_CREATE | MENU_MC_TRUNCATE));
 	if (fd < 0) return 0;
 	written = menu_mc_sync_result(mcWrite(fd, &s_menu_system_save, sizeof(s_menu_system_save)));
 	(void)menu_mc_sync_result(mcFlush(fd)); (void)menu_mc_sync_result(mcClose(fd));
@@ -1562,11 +1419,14 @@ static int menu_storage_save(const hcu_main_menu_state *state)
 	return written == (int)sizeof(s_menu_system_save);
 }
 
-static uint32_t menu_hash(unsigned x, unsigned y)
+static int menu_storage_save(const hcu_main_menu_state *state)
 {
-	uint32_t n = x * 0x45d9f3bu + y * 0x119de1f3u + 0x68bc21ebu;
-	n ^= n >> 16; n *= 0x7feb352du; n ^= n >> 15;
-	return n;
+	unsigned p;
+	if (!menu_storage_ready()) return 0;
+	for (p = 0; p < HCU_MAIN_MENU_PROFILE_COUNT; ++p)
+		if (state->profile_present_mask & (1u << p))
+			menu_storage_save_profile(state, p);
+	return menu_storage_save_system(state);
 }
 
 static uint64_t menu_rgbaq(unsigned r, unsigned g) { return (uint64_t)r | (uint64_t)g << 32; }
@@ -2209,17 +2069,6 @@ static void menu_prompt_pieces(packet2_t *packet, const video_t *video, int x, i
 	}
 }
 
-static void menu_prompt(packet2_t *packet, const video_t *video, int x, int y,
-	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a, const char *text)
-{
-	menu_prompt_piece pieces[48]; unsigned count = 0;
-	if (!text || menu_prompt_parse(text, pieces, 48, &count)) {
-		menu_text(packet, video, x, y, scale, r, g, b, a, text ? text : "");
-		return;
-	}
-	menu_prompt_pieces(packet, video, x, y, scale, r, g, b, a, pieces, count);
-}
-
 static void menu_text_center(packet2_t *packet, const video_t *video, int y,
 	unsigned scale, unsigned r, unsigned g, unsigned b, unsigned a, const char *text)
 {
@@ -2253,45 +2102,6 @@ static void menu_space_background(packet2_t *packet, const video_t *video,
 		0, 0, VIDEO_WIDTH, VIDEO_HEIGHT, 0, 0, 255, 255);
 }
 
-/* A rectangle of the retail multiplayer art. Headers (panel == 0) and pictures (panel == 1) each have their own
- * PSMT8 atlas and palette; `alpha` is the GS 0x80 = opaque scale. */
-static void menu_art_draw(packet2_t *packet, const video_t *video, int panel, int x0, int y0, int x1, int y1,
-	int u0, int v0, int u1, int v1, unsigned alpha)
-{
-	if (panel)
-		menu_texture_state_clut(packet, video, MENU_UI_PANEL_PAGE, GS_PSMT8, 8, 10,
-			MENU_UI_PANEL_W / 64u, MENU_UI_CLUT_PAGE * MENU_PAGE_WORDS + MENU_UI_CLUT_WORDS, 0);
-	else
-		menu_texture_state_clut(packet, video, MENU_UI_HEADER_PAGE, GS_PSMT8, 9, 9,
-			MENU_UI_HEADER_W / 64u, MENU_UI_CLUT_PAGE * MENU_PAGE_WORDS, 0);
-	packet2_add_u64(packet, GIF_TAG(2, 0, 1,
-		GS_PRIM(GSX_PRIM_SPRITE, 0, 1, 0, 1, 0, 1, 0, 0), GIFX_FLG_PACKED, 3));
-	packet2_add_u64(packet, 0x531);
-	menu_vertex(packet, x0, y0, u0, v0, 128, 128, 128, alpha);
-	menu_vertex(packet, x1, y1, u1, v1, 128, 128, 128, alpha);
-}
-
-/* One retail header at 0.8 of its Xbox size, or the text title when the package predates the art. */
-static void menu_header(packet2_t *packet, const video_t *video, unsigned header, const char *fallback)
-{
-	if (s_menu_mp_ui && header < MENU_UI_HEADER_COUNT) {
-		int v = (int)(header * MENU_UI_HEADER_H);
-		menu_art_draw(packet, video, 0, 22, 14, 22 + 410, 14 + 51, 0, v,
-			(int)MENU_UI_HEADER_W - 1, v + (int)MENU_UI_HEADER_H - 1, 0x80);
-	} else menu_text(packet, video, 34, 34, 3, 225, 236, 248, 0x80, fallback);
-}
-
-/* A retail option picture scaled into the box, drawn only when the package has the art. */
-static void menu_picture(packet2_t *packet, const video_t *video, unsigned picture,
-	int x0, int y0, int x1, int y1)
-{
-	int v;
-	if (!s_menu_mp_ui || picture >= MENU_UI_PANEL_COUNT) return;
-	v = (int)(picture * MENU_UI_PANEL_H);
-	menu_art_draw(packet, video, 1, x0, y0, x1, y1, 0, v,
-		(int)MENU_UI_PANEL_W - 1, v + (int)MENU_UI_PANEL_H - 1, 0x80);
-}
-
 static void menu_page(packet2_t *packet, const video_t *video, const char *title, const char *footer)
 {
 	menu_flat_rect(packet, 14, 18, 498, 430, 0, 7, 22, 0x64); menu_frame(packet, 14, 18, 498, 430);
@@ -2300,15 +2110,6 @@ static void menu_page(packet2_t *packet, const video_t *video, const char *title
 	if (footer) menu_prompt_center(packet, video, 408, 1, 82, 128, 181, 0x72, footer);
 }
 
-/* The page frame of a retail multiplayer screen: the retail header in place of the text title. */
-static void menu_page_mp(packet2_t *packet, const video_t *video, unsigned header, const char *title,
-	const char *footer)
-{
-	menu_flat_rect(packet, 14, 18, 498, 430, 0, 7, 22, 0x64); menu_frame(packet, 14, 18, 498, 430);
-	menu_header(packet, video, header, title);
-	menu_flat_rect(packet, 32, 66, 480, 68, 84, 145, 220, 0x68);
-	if (footer) menu_prompt_center(packet, video, 408, 1, 82, 128, 181, 0x72, footer);
-}
 
 static void menu_row(packet2_t *packet, const video_t *video, int x0, int x1,
 	int y, int selected, const char *label, const char *value)
@@ -2327,591 +2128,7 @@ static void menu_row(packet2_t *packet, const video_t *video, int x0, int x1,
 }
 
 /* A track from x0 to x1 at y with a filled part and a knob at position/range (the video page's field of view). */
-static void menu_slider(packet2_t *packet, int x0, int x1, int y, int position, int range, int selected)
-{
-	int knob = x0 + (x1 - x0) * position / (range > 0 ? range : 1);
-	menu_flat_rect(packet, x0, y, x1, y + 4, 40, 70, 112, 0xA0);
-	menu_flat_rect(packet, x0, y, knob, y + 4, selected ? 150 : 88, selected ? 205 : 150, selected ? 255 : 210, 0xC0);
-	menu_flat_rect(packet, knob - 3, y - 5, knob + 4, y + 9, selected ? 255 : 190, selected ? 255 : 215, 255, 0xE0);
-}
 
-static void menu_profile_name(char out[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1],
-	const hcu_main_menu_profile *profile)
-{
-	int i;
-	memcpy(out, profile->name, HCU_MAIN_MENU_PROFILE_NAME_LENGTH);
-	out[HCU_MAIN_MENU_PROFILE_NAME_LENGTH] = '\0';
-	for (i = HCU_MAIN_MENU_PROFILE_NAME_LENGTH - 1; i >= 0 && out[i] == ' '; --i) out[i] = '\0';
-	if (!out[0]) strcpy(out, "UNNAMED");
-}
-
-static void menu_title(packet2_t *packet, const video_t *video,
-	const hcu_main_menu_state *state, unsigned frame)
-{
-	unsigned i;
-	(void)frame;
-	menu_image_draw(packet, video, MENU_LOGO_PAGE, 9, 7, 8,
-		30, 78, 482, 191, 0, 0, 511, 127, 1);
-	for (i = 0; i < HCU_MAIN_MENU_ITEM_COUNT; ++i) {
-		/* Atlas rows: bright, dark, bright, dark. Highlight uses the bright row. */
-		int y = 250 + (int)i * 58;
-		int base = i == HCU_MAIN_MENU_MULTIPLAYER ? 0 : 2;
-		int row = base + (i == state->item ? 0 : 1);
-		menu_image_draw(packet, video, MENU_BUTTONS_PAGE, 8, 8, 4,
-			136, y, 376, y + 51, 0, row * 64, 255, row * 64 + 63, 1);
-	}
-}
-
-static void menu_color_swatch(packet2_t *packet, int x0, int y0, int x1, int y1, unsigned color)
-{
-	static const uint8_t rgb[8][3] = {{218,224,230},{180,30,30},{35,70,190},{30,145,65},
-		{222,105,22},{125,55,180},{214,176,38},{218,80,145}};
-	color %= 8u; menu_flat_rect(packet, x0, y0, x1, y1, rgb[color][0], rgb[color][1], rgb[color][2], 0x80);
-	menu_frame(packet, x0, y0, x1, y1);
-}
-
-static void menu_connect(packet2_t *packet, const video_t *video,
-	const hcu_main_menu_state *state, const menu_pad_event pads[4])
-{
-	unsigned p;
-	menu_page_mp(packet, video, MENU_HEADER_PROFILE, "CONNECT CONTROLLERS", "LEFT/RIGHT PROFILE   CROSS LOAD/JOIN   TRIANGLE GUEST   START CONTINUE");
-	for (p = 0; p < 4; ++p) {
-		int x = 30 + (int)(p & 1u) * 238, y = 86 + (int)(p >> 1) * 145;
-		int joined = (state->joined_mask >> p) & 1u; char title[16], name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1];
-		snprintf(title, sizeof(title), "PLAYER %u", p + 1u);
-		menu_flat_rect(packet, x, y, x + 214, y + 124, joined ? 12 : 4, joined ? 32 : 13, joined ? 62 : 30, 0x68);
-		menu_frame(packet, x, y, x + 214, y + 124);
-		menu_text(packet, video, x + (214 - (int)menu_text_width(title, 2)) / 2,
-			y + 14, 2, 218, 232, 245, 0x80, title);
-		if (!pads[p].sample.connected) menu_text(packet, video, x + 43, y + 61, 2, 80, 105, 140, 0x70, "NO CONTROLLER");
-		else if (!joined) {
-			menu_profile_name(name, &state->profiles[state->port_profile[p]]);
-			menu_text(packet, video, x + 25, y + 52, 2, 126, 190, 238, 0x78, name);
-			menu_prompt(packet, video, x + 25, y + 82, 1, 210, 228, 244, 0x80, "CROSS PROFILE  TRIANGLE GUEST");
-		} else {
-			if (state->guest_mask & (1u << p)) snprintf(name, sizeof(name), "GUEST %u", p + 1u);
-			else menu_profile_name(name, &state->profiles[state->port_profile[p]]);
-			menu_text(packet, video, x + (214 - (int)menu_text_width(name, 2)) / 2,
-				y + 48, 2, 230, 239, 248, 0x80, name);
-			if (!(state->guest_mask & (1u << p))) menu_color_swatch(packet, x + 76, y + 82, x + 138, y + 104,
-				state->profiles[state->port_profile[p]].armor_color);
-		}
-	}
-}
-
-static void menu_variant_name(const hcu_main_menu_state *state, char *out, size_t size)
-{
-	unsigned v = state->session.variant_index;
-	if (v < HCU_MAIN_MENU_GAME_TYPE_COUNT) snprintf(out, size, "%s", s_game_types[v]);
-	else snprintf(out, size, "CUSTOM %u", v - HCU_MAIN_MENU_GAME_TYPE_COUNT + 1u);
-}
-
-static void menu_map_picture(packet2_t *packet, const video_t *video, unsigned map, int x0, int y0, int x1, int y1);
-static void menu_type_picture(packet2_t *packet, const video_t *video, unsigned picture, int x0, int y0, int x1, int y1);
-
-static void menu_lobby(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[LOBBY_ROW_COUNT] = {"GAME TYPE", "MAP", "GAME OPTIONS", "SAVE VARIANT", "START GAME"};
-	static const unsigned type_picture[HCU_MAIN_MENU_GAME_TYPE_COUNT] = {0,1,2,3,4,2};
-	unsigned r, p, map = state->session.map, type = state->session.variant.game_type;
-	char variant[32], players[24];
-	menu_variant_name(state, variant, sizeof(variant));
-	snprintf(players, sizeof(players), "%u PLAYER%s", state->player_count, state->player_count == 1 ? "" : "S");
-	menu_page_mp(packet, video, MENU_HEADER_PLAYERS, "MULTIPLAYER", "CROSS SELECT   CIRCLE BACK   START PLAY");
-	menu_text(packet, video, 374, 38, 2, 100, 159, 218, 0x72, players);
-	for (r = 0; r < LOBBY_ROW_COUNT; ++r) {
-		const char *value = r == LOBBY_GAME_TYPE ? variant : r == LOBBY_MAP ? s_maps[map] : NULL;
-		menu_row(packet, video, 26, 304, 80 + (int)r * 47, r == state->row, labels[r], value);
-	}
-	menu_map_picture(packet, video, map, 344, 82, 450, 168);
-	menu_frame(packet, 342, 80, 452, 170);
-	menu_type_picture(packet, video, type_picture[type % HCU_MAIN_MENU_GAME_TYPE_COUNT], 365, 190, 445, 255);
-	menu_frame(packet, 363, 188, 447, 257);
-	for (p = 0; p < 4; ++p) {
-		int x = 24 + (int)p * 119; char name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1];
-		menu_flat_rect(packet, x, 332, x + 108, 397, 4, 15, 34, 0x68); menu_frame(packet, x, 332, x + 108, 397);
-		if ((state->joined_mask >> p) & 1u) {
-			if (state->guest_mask & (1u << p)) snprintf(name, sizeof(name), "GUEST %u", p + 1u);
-			else menu_profile_name(name, &state->profiles[state->port_profile[p]]);
-			menu_text(packet, video, x + 8, 344, 1, 225, 236, 248, 0x80, name);
-			if (!(state->guest_mask & (1u << p))) menu_color_swatch(packet, x + 24, 368, x + 84, 388, state->profiles[state->port_profile[p]].armor_color);
-		} else {
-			const char *join = "PRESS CROSS";
-			menu_prompt_piece pieces[8]; unsigned count = 0, width = 0;
-			if (!menu_prompt_parse(join, pieces, 8, &count))
-				width = menu_prompt_width(pieces, count, 1);
-			else width = menu_text_width(join, 1);
-			menu_prompt(packet, video, x + (108 - (int)width) / 2, 360, 1, 86, 124, 168, 0x70, join);
-		}
-	}
-}
-
-static void menu_selection_name(const hcu_main_menu_state *state, unsigned selection, char *out, size_t size)
-{
-	if (selection < HCU_MAIN_MENU_GAME_TYPE_COUNT) snprintf(out, size, "%s", s_game_types[selection]);
-	else snprintf(out, size, "CUSTOM %u", selection - HCU_MAIN_MENU_GAME_TYPE_COUNT + 1u);
-	(void)state;
-}
-
-/* The neighbouring game type in the list, skipping the ones this map cannot play. */
-static unsigned menu_neighbor_selection(const hcu_main_menu_state *state, int step)
-{
-	unsigned selection = state->session.variant_index;
-	unsigned count = HCU_MAIN_MENU_GAME_TYPE_COUNT + HCU_MAIN_MENU_SAVED_VARIANT_COUNT, tries;
-	for (tries = 0; tries < count; ++tries) {
-		selection = menu_wrap(selection, step, count);
-		if (menu_selection_supported(state, selection)) return selection;
-	}
-	return state->session.variant_index;
-}
-
-static unsigned menu_selection_picture(const hcu_main_menu_state *state, unsigned selection)
-{
-	static const unsigned type_picture[HCU_MAIN_MENU_GAME_TYPE_COUNT] = {0,1,2,3,4,2};
-	const hcu_main_menu_variant *saved = menu_saved_variants_const(state);
-	unsigned type = selection;
-	if (selection >= HCU_MAIN_MENU_GAME_TYPE_COUNT) {
-		unsigned slot = selection - HCU_MAIN_MENU_GAME_TYPE_COUNT;
-		type = slot < HCU_MAIN_MENU_SAVED_VARIANT_COUNT ? saved[slot].game_type : HCU_GAME_SLAYER;
-	}
-	return type_picture[type % HCU_MAIN_MENU_GAME_TYPE_COUNT];
-}
-
-static void menu_map_picture(packet2_t *packet, const video_t *video, unsigned map, int x0, int y0, int x1, int y1)
-{
-	map %= HCU_MAIN_MENU_MAP_COUNT;
-	menu_image(packet, video, MENU_MAP_PAGE, 9, 8, MENU_MAP_ATLAS_W / 64u, x0, y0, x1, y1,
-		(int)(map % 4u) * 128 + 1, (int)(map / 4u) * 64 + 1,
-		(int)(map % 4u) * 128 + 127, (int)(map / 4u) * 64 + 63);
-}
-
-static void menu_type_picture(packet2_t *packet, const video_t *video, unsigned picture, int x0, int y0, int x1, int y1)
-{
-	menu_image(packet, video, MENU_TYPE_PAGE, 8, 8, MENU_TYPE_ATLAS_W / 64u, x0, y0, x1, y1,
-		(int)(picture % 2u) * 128 + 1, (int)(picture / 2u) * 64 + 1,
-		(int)(picture % 2u) * 128 + 127, (int)(picture / 2u) * 64 + 63);
-}
-
-/* The retail multiplayer type list: rows on the left, the picture and description of the highlighted row on the
- * right. Online is drawn dim and is skipped by the cursor. */
-static void menu_type_select(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[HCU_MAIN_MENU_TYPE_ROW_COUNT] = {
-		"SPLIT SCREEN", "ONLINE", "EDIT GAMETYPES"};
-	static const char *const description[HCU_MAIN_MENU_TYPE_ROW_COUNT][3] = {
-		{"PIT UP TO FOUR PEOPLE AGAINST", "EACH OTHER ON ONE TV.", ""},
-		{"PLAY AGAINST PEOPLE OVER THE", "INTERNET. NOT AVAILABLE YET.", ""},
-		{"SET ALL THE ATTRIBUTES FOR YOUR", "MULTIPLAYER GAMETYPES AND", "KEEP THEM FOR FUTURE USE."}};
-	unsigned r, row = state->row % HCU_MAIN_MENU_TYPE_ROW_COUNT;
-	menu_page_mp(packet, video, MENU_HEADER_TYPE, "MULTIPLAYER", "UP/DOWN CHOOSE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < HCU_MAIN_MENU_TYPE_ROW_COUNT; ++r) {
-		int enabled = menu_type_row_enabled(r);
-		int y = 88 + (int)r * 46;
-		if (r == row) { menu_flat_rect(packet, 26, y, 254, y + 36, 27, 67, 116, 0x58); menu_frame(packet, 26, y, 254, y + 36); }
-		menu_text(packet, video, 38, y + 11, 2, r == row ? 231 : enabled ? 126 : 62,
-			r == row ? 239 : enabled ? 185 : 82, r == row ? 248 : enabled ? 236 : 100, 0x80, labels[r]);
-	}
-	menu_flat_rect(packet, 266, 88, 490, 214, 4, 15, 34, 0x68); menu_frame(packet, 266, 88, 490, 214);
-	if (row == HCU_MAIN_MENU_TYPE_SPLIT_SCREEN) menu_picture(packet, video, MENU_PANEL_SPLIT, 270, 92, 486, 210);
-	else if (row == HCU_MAIN_MENU_TYPE_EDIT_GAMETYPES) menu_picture(packet, video, MENU_PANEL_GAMETYPES, 270, 92, 486, 210);
-	else menu_map_picture(packet, video, state->session.map, 318, 92, 438, 210);
-	for (r = 0; r < 3u; ++r)
-		menu_text(packet, video, 266, 228 + (int)r * 16, 1, 126, 185, 236, 0x80, description[row][r]);
-	menu_text(packet, video, 266, 292, 1, 100, 159, 218, 0x72, "SAVED GAME");
-	menu_text(packet, video, 266, 308, 1, 225, 236, 248, 0x80, s_maps[state->session.map % HCU_MAIN_MENU_MAP_COUNT]);
-	{
-		char variant[32]; menu_variant_name(state, variant, sizeof(variant));
-		menu_text(packet, video, 266, 324, 1, 225, 236, 248, 0x80, variant);
-	}
-}
-
-/* Three across, as the retail map and game type lists are: the highlighted entry large in the middle, its
- * neighbours small and dim on either side. */
-/* A small solid triangle, drawn with rows because the 8x8 font has no arrow glyph. */
-static void menu_arrow(packet2_t *packet, int x, int cy, int right)
-{
-	int r;
-	for (r = -4; r <= 4; ++r) {
-		int w = (r < 0 ? -r : r) * 2;
-		menu_flat_rect(packet, right ? x : x + w, cy + r * 2, right ? x + 10 - w : x + 10, cy + r * 2 + 2,
-			140, 195, 245, 0x80);
-	}
-}
-
-/* The retail map and game type pictures are 140x114 of art, so these boxes keep that shape. */
-#define MENU_THREE_WIDE_CENTER_X0 176
-#define MENU_THREE_WIDE_CENTER_Y0 119
-#define MENU_THREE_WIDE_SIDE_Y0 164
-
-static void menu_three_wide_frame(packet2_t *packet)
-{
-	menu_flat_rect(packet, 22, 160, 136, 232, 4, 15, 34, 0x68);
-	menu_flat_rect(packet, 376, 160, 490, 232, 4, 15, 34, 0x68);
-	menu_flat_rect(packet, 140, 112, 372, 256, 12, 32, 62, 0x70);
-	menu_frame(packet, 140, 112, 372, 256);
-}
-
-static void menu_map_select(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	unsigned map = state->session.map % HCU_MAIN_MENU_MAP_COUNT, total = HCU_MAIN_MENU_MAP_COUNT;
-	unsigned left = menu_wrap(map, -1, total), right = menu_wrap(map, 1, total);
-	char position[16];
-	menu_page_mp(packet, video, MENU_HEADER_MAP, "SELECT MAP", "LEFT/RIGHT CHOOSE   CROSS SELECT   CIRCLE BACK");
-	menu_three_wide_frame(packet);
-	menu_map_picture(packet, video, left, 39, MENU_THREE_WIDE_SIDE_Y0, 118, MENU_THREE_WIDE_SIDE_Y0 + 64);
-	menu_map_picture(packet, video, right, 394, MENU_THREE_WIDE_SIDE_Y0, 473, MENU_THREE_WIDE_SIDE_Y0 + 64);
-	menu_flat_rect(packet, 22, 160, 136, 232, 0, 7, 22, 0x4C);
-	menu_flat_rect(packet, 376, 160, 490, 232, 0, 7, 22, 0x4C);
-	menu_map_picture(packet, video, map, MENU_THREE_WIDE_CENTER_X0, MENU_THREE_WIDE_CENTER_Y0,
-		MENU_THREE_WIDE_CENTER_X0 + 160, MENU_THREE_WIDE_CENTER_Y0 + 130);
-	menu_text_center(packet, video, 270, 2, 231, 239, 248, 0x80, s_maps[map]);
-	menu_text(packet, video, 30, 238, 1, 110, 160, 210, 0x70, s_maps[left]);
-	menu_text(packet, video, 490 - (int)menu_text_width(s_maps[right], 1) - 4, 238, 1, 110, 160, 210, 0x70, s_maps[right]);
-	menu_arrow(packet, 26, 196, 0);
-	menu_arrow(packet, 476, 196, 1);
-	snprintf(position, sizeof(position), "%u / %u", map + 1u, total);
-	menu_text_center(packet, video, 300, 1, 142, 181, 217, 0x80, position);
-	{
-		unsigned type, x = 40;
-		menu_text(packet, video, 40, 330, 1, 100, 159, 218, 0x72, "GAME TYPES ON THIS MAP");
-		for (type = 0; type < HCU_MAIN_MENU_GAME_TYPE_COUNT; ++type) {
-			if (!hcu_mp_map_supports(map, type)) continue;
-			menu_text(packet, video, (int)x, 350, 1, 225, 236, 248, 0x80, s_game_types[type]);
-			x += menu_text_width(s_game_types[type], 1) + 16u;
-			if (x > 400u) break;
-		}
-	}
-}
-
-static void menu_gametype_select(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	unsigned current = state->session.variant_index;
-	unsigned left = menu_neighbor_selection(state, -1), right = menu_neighbor_selection(state, 1);
-	char name[32], neighbor[32];
-	menu_page_mp(packet, video, MENU_HEADER_GAMETYPE, "SELECT GAME TYPE",
-		state->edit_gametypes ? "LEFT/RIGHT CHOOSE   CROSS EDIT   CIRCLE BACK" :
-		"LEFT/RIGHT CHOOSE   CROSS SELECT   CIRCLE BACK");
-	menu_three_wide_frame(packet);
-	menu_type_picture(packet, video, menu_selection_picture(state, left), 39, MENU_THREE_WIDE_SIDE_Y0, 118,
-		MENU_THREE_WIDE_SIDE_Y0 + 64);
-	menu_type_picture(packet, video, menu_selection_picture(state, right), 394, MENU_THREE_WIDE_SIDE_Y0, 473,
-		MENU_THREE_WIDE_SIDE_Y0 + 64);
-	menu_flat_rect(packet, 22, 160, 136, 232, 0, 7, 22, 0x4C);
-	menu_flat_rect(packet, 376, 160, 490, 232, 0, 7, 22, 0x4C);
-	menu_type_picture(packet, video, menu_selection_picture(state, current), MENU_THREE_WIDE_CENTER_X0,
-		MENU_THREE_WIDE_CENTER_Y0, MENU_THREE_WIDE_CENTER_X0 + 160, MENU_THREE_WIDE_CENTER_Y0 + 130);
-	menu_selection_name(state, current, name, sizeof(name));
-	menu_text_center(packet, video, 270, 2, 231, 239, 248, 0x80, name);
-	menu_selection_name(state, left, neighbor, sizeof(neighbor));
-	menu_text(packet, video, 30, 238, 1, 110, 160, 210, 0x70, neighbor);
-	menu_selection_name(state, right, neighbor, sizeof(neighbor));
-	menu_text(packet, video, 490 - (int)menu_text_width(neighbor, 1) - 4, 238, 1, 110, 160, 210, 0x70, neighbor);
-	menu_arrow(packet, 26, 196, 0);
-	menu_arrow(packet, 476, 196, 1);
-	if (!state->edit_gametypes)
-		menu_text_center(packet, video, 316, 1, 142, 181, 217, 0x80, s_maps[state->session.map % HCU_MAIN_MENU_MAP_COUNT]);
-}
-
-static void menu_game_options(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[OPTION_ROW_COUNT] = {
-		"GAME TYPE RULES", "PLAYER OPTIONS", "ITEM OPTIONS", "INDICATOR OPTIONS", "SAVE GAME TYPE", "BACK"};
-	/* The picture beside each row is the one the retail edit screen shows for it. */
-	static const uint8_t picture[OPTION_ROW_COUNT] = {
-		MENU_PANEL_RULES, MENU_PANEL_PLAYER, MENU_PANEL_ITEMS, MENU_PANEL_INDICATORS, MENU_PANEL_SAVE, 0xFF};
-	unsigned r;
-	menu_page_mp(packet, video, MENU_HEADER_SET_OPTIONS, "GAME OPTIONS", "CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < OPTION_ROW_COUNT; ++r)
-		menu_row(packet, video, 28, 268, 84 + (int)r * 50, r == state->row, labels[r], NULL);
-	if (picture[state->row % OPTION_ROW_COUNT] != 0xFFu) {
-		menu_flat_rect(packet, 280, 90, 492, 214, 4, 15, 34, 0x68); menu_frame(packet, 280, 90, 492, 214);
-		menu_picture(packet, video, picture[state->row % OPTION_ROW_COUNT], 284, 94, 488, 210);
-	}
-	menu_text_center(packet, video, 360, 1, 119, 169, 211, 0x80, s_game_types[state->session.variant.game_type % HCU_MAIN_MENU_GAME_TYPE_COUNT]);
-}
-
-static const char *menu_yes_no(unsigned value) { return value ? "YES" : "NO"; }
-
-static void menu_mode_option(const hcu_main_menu_variant *v, unsigned row,
-	const char **label, const char **value, char *number, size_t number_size)
-{
-	static const unsigned ctf_scores[5] = {1,3,5,10,15};
-	static const unsigned general_scores[5] = {1,2,5,10,15};
-	static const unsigned slayer_scores[5] = {5,10,15,25,50};
-	static const unsigned race_scores[6] = {1,3,5,10,15,25};
-	static const char *const single_flag[6] = {"OFF","1 MIN","2 MIN","3 MIN","5 MIN","10 MIN"};
-	static const char *const traits[4] = {"NONE","INVISIBLE","EXTRA DAMAGE","DAMAGE RESISTANT"};
-	static const char *const speeds[3] = {"FAST","NORMAL","SLOW"};
-	static const char *const balls[3] = {"NORMAL","REVERSE TAG","JUGGERNAUT"};
-	static const char *const team_scoring[3] = {"MINIMUM","MAXIMUM","SUM"};
-	static const char *const race_types[3] = {"NORMAL","ANY ORDER","RALLY"};
-	static const char *const time_limits[6] = {"NONE","5 MIN","10 MIN","15 MIN","30 MIN","60 MIN"};
-	*label = "BACK"; *value = NULL;
-	switch (v->game_type) {
-	case HCU_GAME_CTF:
-		if (row == 0) { *label = "ASSAULT"; *value = menu_yes_no(v->ctf_assault); }
-		else if (row == 1) { *label = "SINGLE FLAG"; *value = single_flag[v->ctf_single_flag % 6u]; }
-		else if (row == 2) { *label = "FLAG MUST RESET"; *value = menu_yes_no(v->ctf_flag_must_reset); }
-		else if (row == 3) { *label = "FLAG AT HOME TO SCORE"; *value = menu_yes_no(v->ctf_flag_at_home); }
-		else if (row == 4) { *label = "CAPTURES TO WIN"; snprintf(number, number_size, "%u", ctf_scores[v->score_index % 5u]); *value = number; }
-		else if (row == 5) { *label = "TIME LIMIT"; *value = time_limits[v->time_limit % 6u]; }
-		break;
-	case HCU_GAME_KING:
-		if (row == 0) { *label = "MOVING HILL"; *value = menu_yes_no(v->king_moving_hill); }
-		else if (row == 1) { *label = "SCORE TO WIN"; snprintf(number, number_size, "%u", general_scores[v->score_index % 5u]); *value = number; }
-		else if (row == 2) { *label = "TEAMS"; *value = menu_yes_no(v->teams); }
-		else if (row == 3) { *label = "TIME LIMIT"; *value = time_limits[v->time_limit % 6u]; }
-		break;
-	case HCU_GAME_ODDBALL:
-		if (row == 0) { *label = "TRAIT WITH BALL"; *value = traits[v->oddball_trait_with_ball % 4u]; }
-		else if (row == 1) { *label = "TRAIT WITHOUT BALL"; *value = traits[v->oddball_trait_without_ball % 4u]; }
-		else if (row == 2) { *label = "SPEED WITH BALL"; *value = speeds[v->oddball_speed_with_ball % 3u]; }
-		else if (row == 3) { *label = "BALL TYPE"; *value = balls[v->oddball_ball_type % 3u]; }
-		else if (row == 4) { *label = "RANDOM START"; *value = menu_yes_no(v->oddball_random_start); }
-		else if (row == 5) { *label = "BALL SPAWN COUNT"; snprintf(number, number_size, "%u", v->oddball_ball_count + 1u); *value = number; }
-		else if (row == 6) { *label = "SCORE TO WIN"; snprintf(number, number_size, "%u", general_scores[v->score_index % 5u]); *value = number; }
-		else if (row == 7) { *label = "TEAMS"; *value = menu_yes_no(v->teams); }
-		else if (row == 8) { *label = "TIME LIMIT"; *value = time_limits[v->time_limit % 6u]; }
-		break;
-	case HCU_GAME_RACE:
-		if (row == 0) { *label = "TEAM SCORING"; *value = team_scoring[v->race_team_scoring % 3u]; }
-		else if (row == 1) { *label = "RACE TYPE"; *value = race_types[v->race_type % 3u]; }
-		else if (row == 2) { *label = "LAPS TO WIN"; snprintf(number, number_size, "%u", race_scores[v->score_index % 6u]); *value = number; }
-		else if (row == 3) { *label = "TEAMS"; *value = menu_yes_no(v->teams); }
-		else if (row == 4) { *label = "TIME LIMIT"; *value = time_limits[v->time_limit % 6u]; }
-		break;
-	default:
-		if (row == 0) { *label = "DEATH BONUS"; *value = menu_yes_no(v->slayer_death_bonus); }
-		else if (row == 1) { *label = "KILL IN ORDER"; *value = menu_yes_no(v->slayer_kill_in_order); }
-		else if (row == 2) { *label = "KILL PENALTY"; *value = menu_yes_no(v->slayer_kill_penalty); }
-		else if (row == 3) { *label = "KILLS TO WIN"; snprintf(number, number_size, "%u", slayer_scores[v->score_index % 5u]); *value = number; }
-		else if (row == 4) { *label = "TEAMS"; *value = menu_yes_no(v->teams); }
-		else if (row == 5) { *label = "TIME LIMIT"; *value = time_limits[v->time_limit % 6u]; }
-		break;
-	}
-}
-
-static void menu_mode_options(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	unsigned r, count = menu_mode_row_count(state->session.variant.game_type);
-	char number[16]; const char *label, *value;
-	menu_page_mp(packet, video, MENU_HEADER_RULES, s_game_types[state->session.variant.game_type], "LEFT/RIGHT CHANGE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < count; ++r) {
-		menu_mode_option(&state->session.variant, r, &label, &value, number, sizeof(number));
-		menu_row(packet, video, 28, 484, 78 + (int)r * (count > 7 ? 35 : 46), r == state->row, label, value);
-	}
-}
-
-static void menu_player_options(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[PLAYER_ROW_COUNT] = {"NUMBER OF LIVES","MAXIMUM HEALTH","SHIELDS","RESPAWN TIME",
-		"RESPAWN TIME GROWTH","ODD MAN OUT","INVISIBLE PLAYERS","SUICIDE PENALTY","BACK"};
-	static const char *const lives[4] = {"UNLIMITED","1","3","5"};
-	static const char *const health[6] = {"50%","100%","150%","200%","300%","400%"};
-	static const char *const times[4] = {"INSTANT","5 SECONDS","10 SECONDS","15 SECONDS"};
-	unsigned r; const hcu_main_menu_variant *v = &state->session.variant; const char *value;
-	menu_page_mp(packet, video, MENU_HEADER_PLAYER, "PLAYER OPTIONS", "LEFT/RIGHT CHANGE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < PLAYER_ROW_COUNT; ++r) {
-		value = r == PLAYER_LIVES ? lives[v->lives % 4u] :
-			r == PLAYER_HEALTH ? health[v->maximum_health % 6u] :
-			r == PLAYER_SHIELDS ? menu_yes_no(v->shields) :
-			r == PLAYER_RESPAWN ? times[v->respawn_time % 4u] :
-			r == PLAYER_RESPAWN_GROWTH ? times[v->respawn_growth % 4u] :
-			r == PLAYER_ODD_MAN_OUT ? menu_yes_no(v->odd_man_out) :
-			r == PLAYER_INVISIBLE ? menu_yes_no(v->invisible_players) :
-			r == PLAYER_SUICIDE_PENALTY ? times[v->suicide_penalty % 4u] : NULL;
-		menu_row(packet, video, 24, 488, 76 + (int)r * 36, r == state->row, labels[r], value);
-	}
-}
-
-static void menu_item_options(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[ITEM_ROW_COUNT] = {"INFINITE GRENADES","VEHICLE SET","WEAPON SET","STARTING EQUIPMENT","BACK"};
-	static const char *const vehicles[5] = {"DEFAULT","NONE","WARTHOG","GHOST","SCORPION"};
-	static const char *const weapons[11] = {"NORMAL","PISTOLS","RIFLES","PLASMA WEAPONS","SNIPER",
-		"NO SNIPING","ROCKET LAUNCHERS","SHOTGUNS","SHORT RANGE","HUMAN","NONE"};
-	unsigned r; const hcu_main_menu_variant *v = &state->session.variant; const char *value;
-	menu_page_mp(packet, video, MENU_HEADER_ITEMS, "ITEM OPTIONS", "LEFT/RIGHT CHANGE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < ITEM_ROW_COUNT; ++r) {
-		value = r == ITEM_GRENADES ? menu_yes_no(v->infinite_grenades) :
-			r == ITEM_VEHICLES ? vehicles[v->vehicle_set % 5u] :
-			r == ITEM_WEAPONS ? weapons[v->weapon_set % 11u] :
-			r == ITEM_STARTING_EQUIPMENT ? (v->starting_equipment ? "GENERIC" : "CUSTOM") : NULL;
-		menu_row(packet, video, 36, 476, 96 + (int)r * 54, r == state->row, labels[r], value);
-	}
-}
-
-static void menu_indicator_options(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[INDICATOR_ROW_COUNT] = {"RADAR DISPLAY","OTHER PLAYERS ON RADAR","FRIENDS ON SCREEN","BACK"};
-	static const char *const displays[3] = {"MOTION TRACKER","NAV POINTS","NONE"};
-	unsigned r; const hcu_main_menu_variant *v = &state->session.variant; const char *value;
-	menu_page_mp(packet, video, MENU_HEADER_INDICATORS, "INDICATOR OPTIONS", "LEFT/RIGHT CHANGE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < INDICATOR_ROW_COUNT; ++r) {
-		value = r == INDICATOR_RADAR_DISPLAY ? displays[v->radar_display % 3u] :
-			r == INDICATOR_OTHER_PLAYERS ? menu_yes_no(v->other_players_radar) :
-			r == INDICATOR_FRIENDS ? menu_yes_no(v->friends_on_screen) : NULL;
-		menu_row(packet, video, 30, 482, 108 + (int)r * 62, r == state->row, labels[r], value);
-	}
-}
-
-static void menu_save_variant(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	const hcu_main_menu_variant *saved = menu_saved_variants_const(state);
-	unsigned i, first = state->row > 5u ? state->row - 5u : 0u;
-	char slot[32], type[32], position[32];
-	char owner[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1];
-	menu_profile_name(owner, &state->profiles[state->port_profile[0]]);
-	menu_page(packet, video, "SAVE GAME TYPE", "PLAYER 1 PROFILE   UP/DOWN SCROLL   CROSS SAVE   CIRCLE BACK");
-	menu_text(packet, video, 58, 76, 1, 100, 159, 218, 0x72, owner);
-	for (i = first; i < first + 6u && i <= HCU_MAIN_MENU_SAVED_VARIANT_COUNT; ++i) {
-		if (i == HCU_MAIN_MENU_SAVED_VARIANT_COUNT) {
-			menu_row(packet, video, 58, 454, 106 + (int)(i - first) * 48,
-				state->row == i, "BACK", NULL);
-			continue;
-		}
-		if (saved[i].valid && saved[i].game_type < HCU_MAIN_MENU_GAME_TYPE_COUNT)
-			snprintf(type, sizeof(type), "%s", s_game_types[saved[i].game_type]);
-		else snprintf(type, sizeof(type), "EMPTY");
-		snprintf(slot, sizeof(slot), "CUSTOM %u", i + 1u);
-		menu_row(packet, video, 58, 454, 106 + (int)(i - first) * 48,
-			i == state->row, slot, type);
-	}
-	snprintf(position, sizeof(position), "%u / %u", state->row + 1u,
-		(unsigned)HCU_MAIN_MENU_SAVED_VARIANT_COUNT + 1u);
-	menu_text_center(packet, video, 385, 1, 142, 181, 217, 0x80, position);
-}
-
-static const char *menu_layout_name(unsigned value)
-{
-	static const char *const names[5] = {"DEFAULT","SOUTHPAW","BOXER","GREEN THUMB","LEGACY"};
-	return names[value % 5u];
-}
-
-static const char *menu_color_name(unsigned value)
-{
-	static const char *const names[8] = {"WHITE","RED","BLUE","GREEN","ORANGE","PURPLE","GOLD","PINK"};
-	return names[value % 8u];
-}
-
-static void menu_profile_select(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	unsigned i, first = 0;
-	char name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1], slot[16], position[32];
-	if (state->row >= 9u) first = (state->row / 3u - 2u) * 3u;
-	menu_page(packet, video, "MEMORY CARD PROFILES", "CROSS LOAD   SQUARE CREATE   CIRCLE BACK");
-	for (i = first; i < first + 9u && i < HCU_MAIN_MENU_PROFILE_COUNT; ++i) {
-		unsigned cell = i - first;
-		int x = 27 + (int)(cell % 3u) * 154;
-		int y = 76 + (int)(cell / 3u) * 104;
-		int selected = i == state->row;
-		menu_profile_name(name, &state->profiles[i]); snprintf(slot, sizeof(slot), "PROFILE %u", i + 1u);
-		menu_flat_rect(packet, x, y, x + 148, y + 97,
-			selected ? 22u : 4u, selected ? 53u : 17u, selected ? 91u : 37u, 0x70);
-		menu_frame(packet, x, y, x + 148, y + 97);
-		menu_text(packet, video, x + 10, y + 12, 1, 218, 233, 248, 0x80, slot);
-		if (state->profile_present_mask & (1u << i)) {
-			menu_text(packet, video, x + 10, y + 49, 1, 225, 239, 250, 0x80, name);
-			menu_color_swatch(packet, x + 101, y + 73, x + 132, y + 86,
-				state->profiles[i].armor_color);
-		} else menu_text(packet, video, x + 10, y + 49, 1, 106, 151, 187, 0x80, "EMPTY");
-	}
-	snprintf(position, sizeof(position), "%u / %u", state->row + 1u,
-		(unsigned)HCU_MAIN_MENU_PROFILE_COUNT);
-	menu_text_center(packet, video, 392, 1, 142, 181, 217, 0x80, position);
-}
-
-static void menu_profile_edit(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[PROFILE_ROW_COUNT] = {"USERNAME","CONTROL LAYOUT","ARMOR COLOR","INVERT LOOK",
-		"LOOK SENSITIVITY","VIBRATION","MAKE ACTIVE","BACK"};
-	unsigned r; char name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1], value[16];
-	const hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-	menu_page(packet, video, "CUSTOMIZE PROFILE", "CROSS/LEFT/RIGHT CHANGE   CIRCLE BACK");
-	menu_profile_name(name, profile);
-	for (r = 0; r < PROFILE_ROW_COUNT; ++r) {
-		const char *shown = NULL;
-		if (r == PROFILE_NAME) shown = name;
-		else if (r == PROFILE_LAYOUT) shown = menu_layout_name(profile->control_layout);
-		else if (r == PROFILE_COLOR) shown = menu_color_name(profile->armor_color);
-		else if (r == PROFILE_INVERT) shown = profile->look_inverted ? "YES" : "NO";
-		else if (r == PROFILE_SENSITIVITY) { snprintf(value, sizeof(value), "%u", profile->look_sensitivity); shown = value; }
-		else if (r == PROFILE_VIBRATION) shown = profile->vibration ? "ON" : "OFF";
-		else if (r == PROFILE_ACTIVE) shown = state->port_profile[0] == state->profile_index ? "PLAYER 1" : NULL;
-		menu_row(packet, video, 42, 470, 78 + (int)r * 39, r == state->row, labels[r], shown);
-	}
-	menu_color_swatch(packet, 405, 163, 450, 181, profile->armor_color);
-}
-
-static void menu_profile_name_edit(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	unsigned i; const hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-	menu_page(packet, video, "EDIT USERNAME", "LEFT/RIGHT CURSOR   UP/DOWN CHARACTER   CROSS DONE");
-	menu_flat_rect(packet, 52, 150, 460, 250, 4, 17, 38, 0x72); menu_frame(packet, 52, 150, 460, 250);
-	for (i = 0; i < HCU_MAIN_MENU_PROFILE_NAME_LENGTH; ++i) {
-		char letter[2] = {profile->name[i], '\0'}; int x = 69 + (int)i * 32;
-		if (i == state->name_cursor) { menu_flat_rect(packet, x - 5, 180, x + 25, 221, 27, 67, 116, 0x68); menu_frame(packet, x - 5, 180, x + 25, 221); }
-		menu_text(packet, video, x, 188, 3, 230, 239, 248, 0x80, letter);
-	}
-}
-
-static void menu_controls(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[CONTROL_ROW_COUNT] = {"PROFILE","CONTROL LAYOUT","INVERT LOOK","LOOK SENSITIVITY","VIBRATION","BACK"};
-	unsigned r; char name[HCU_MAIN_MENU_PROFILE_NAME_LENGTH + 1], value[16];
-	const hcu_main_menu_profile *profile = &state->profiles[state->profile_index];
-	menu_page(packet, video, "CONTROLS", "EACH PROFILE KEEPS ITS OWN CONTROLS"); menu_profile_name(name, profile);
-	for (r = 0; r < CONTROL_ROW_COUNT; ++r) {
-		const char *shown = NULL;
-		if (r == CONTROL_PROFILE) shown = name;
-		else if (r == CONTROL_LAYOUT) shown = menu_layout_name(profile->control_layout);
-		else if (r == CONTROL_INVERT) shown = profile->look_inverted ? "YES" : "NO";
-		else if (r == CONTROL_SENSITIVITY) { snprintf(value, sizeof(value), "%u", profile->look_sensitivity); shown = value; }
-		else if (r == CONTROL_VIBRATION) shown = profile->vibration ? "ON" : "OFF";
-		menu_row(packet, video, 48, 464, 92 + (int)r * 50, r == state->row, labels[r], shown);
-	}
-}
-
-static void menu_settings(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[SETTINGS_HUB_ROWS] = {
-		"PLAYER PROFILES", "CONTROLLER SETTINGS", "VIDEO AND AUDIO", "SAVE SETTINGS", "BACK"
-	};
-	unsigned row;
-	menu_page(packet, video, "SETTINGS", "CROSS SELECT   CIRCLE BACK");
-	for (row = 0; row < SETTINGS_HUB_ROWS; ++row)
-		menu_row(packet, video, 54, 458, 113 + (int)row * 62,
-			row == state->row, labels[row], NULL);
-	menu_text_center(packet, video, 374, 1, 119, 169, 211, 0x80,
-		"PROFILES AND GAME TYPES SAVE TO MEMORY CARD 1");
-}
-
-static void menu_video_settings(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
-{
-	static const char *const labels[SETTING_ROW_COUNT] = {"3D RESOLUTION","ANIMATIONS","PARTICLES","VIEW MODEL",
-		"TERRAIN DETAIL","WIDESCREEN","HUD INSET","FPS COUNTER","SUBTITLES","FIELD OF VIEW","BACK"};
-	static const char *const resolutions[4] = {"STANDARD","MEDIUM","CHUNKY","HIGH DETAIL"};
-	static const char *const view_models[4] = {"LOW","MEDIUM","HIGH","OFF IN SPLIT"};
-	static const char *const terrain[4] = {"FULL","HIGH","MEDIUM","LOW"};
-	unsigned r; char inset[16], fov_text[8];
-	menu_page(packet, video, "VIDEO AND AUDIO", "LEFT/RIGHT CHANGE   CROSS SELECT   CIRCLE BACK");
-	for (r = 0; r < SETTING_ROW_COUNT; ++r) {
-		const char *value = NULL;
-		if (r == SETTING_RESOLUTION) value = resolutions[state->resolution % 4u];
-		else if (r == SETTING_ANIMATIONS) value = state->animation_rate ? "HALF RATE" : "FULL RATE";
-		else if (r == SETTING_PARTICLES) value = state->particles ? "ON" : "OFF";
-		else if (r == SETTING_VIEW_MODEL) value = view_models[state->view_model % 4u];
-		else if (r == SETTING_TERRAIN) value = terrain[state->terrain_detail % 4u];
-		else if (r == SETTING_WIDESCREEN) value = state->widescreen ? "ANAMORPHIC" : "OFF";
-		else if (r == SETTING_HUD_INSET) { if (state->hud_inset) snprintf(inset, sizeof(inset), "%u PIXELS", state->hud_inset * 4u); else strcpy(inset, "OFF"); value = inset; }
-		else if (r == SETTING_FPS) value = state->fps_counter ? "ON" : "OFF";
-		else if (r == SETTING_SUBTITLES) value = state->subtitles ? "ON" : "OFF";
-		else if (r == SETTING_FOV) { snprintf(fov_text, sizeof(fov_text), "%u", (unsigned)state->fov); value = fov_text; }
-		menu_row(packet, video, 38, 474, 75 + (int)r * 29, r == state->row, labels[r], value);
-		if (r == SETTING_FOV) menu_slider(packet, 262, 408, 75 + (int)r * 29 + 12, (int)state->fov - MENU_FOV_MIN,
-			MENU_FOV_MAX - MENU_FOV_MIN, r == state->row);
-	}
-}
 
 #define MENU_TEXTURE_SLOTS 14u
 /* menu_load_textures fills these: 0 ring inner T8, 1 ring outer T8, 2 map atlas, 3 game type atlas, 4 logo, 5 buttons,
@@ -3000,18 +2217,12 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 	text_build_atlas(font); text_build_clut(clut);
 	SyncDCache((void *)textures[0], (uint8_t *)textures[0] + MENU_RING_INNER_BYTES);
 	SyncDCache((void *)textures[1], (uint8_t *)textures[1] + MENU_RING_OUTER_BYTES);
-	SyncDCache((void *)textures[2], (uint8_t *)textures[2] + MENU_MAP_ATLAS_BYTES);
-	SyncDCache((void *)textures[3], (uint8_t *)textures[3] + MENU_TYPE_ATLAS_BYTES);
-	SyncDCache((void *)textures[4], (uint8_t *)textures[4] + MENU_LOGO_BYTES);
-	SyncDCache((void *)textures[5], (uint8_t *)textures[5] + MENU_BUTTONS_BYTES);
 	SyncDCache((void *)textures[6], (uint8_t *)textures[6] + MENU_PLANET_BYTES);
 	SyncDCache((void *)textures[7], (uint8_t *)textures[7] + MENU_GLYPH_BYTES);
 	SyncDCache((void *)textures[8], (uint8_t *)textures[8] + MENU_SPACE_BYTES);
 	SyncDCache((void *)textures[9], (uint8_t *)textures[9] + MENU_STARS_BYTES);
 	SyncDCache((void *)textures[10], (uint8_t *)textures[10] + MENU_GALAXY_BYTES);
 	SyncDCache((void *)textures[11], (uint8_t *)textures[11] + MENU_HD_CLUTS_BYTES);
-	s_menu_mp_ui = textures[12] != NULL;
-	if (s_menu_mp_ui) SyncDCache((void *)textures[12], (uint8_t *)textures[12] + MENU_MP_UI_BYTES);
 	SyncDCache(font, font + MENU_FONT_BYTES); SyncDCache(clut, (uint8_t *)clut + MENU_CLUT_BYTES);
 	chain_init(&chain, dma_storage, 512u);
 	if (gs_upload(&chain, textures[0], MENU_RING_INNER_BYTES,
@@ -3020,18 +2231,6 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 		gs_upload(&chain, textures[1], MENU_RING_OUTER_BYTES,
 		(video->tex_base + MENU_RING_OUTER_PAGE * MENU_PAGE_WORDS) / 64u,
 		MENU_RING_OUTER_W / 64u, GS_PSMT8, MENU_RING_OUTER_W, MENU_RING_OUTER_H) ||
-		gs_upload(&chain, textures[2], MENU_MAP_ATLAS_BYTES,
-		(video->tex_base + MENU_MAP_PAGE * MENU_PAGE_WORDS) / 64u,
-		MENU_MAP_ATLAS_W / 64u, GS_PSMCT16S, MENU_MAP_ATLAS_W, MENU_MAP_ATLAS_H) ||
-		gs_upload(&chain, textures[3], MENU_TYPE_ATLAS_BYTES,
-		(video->tex_base + MENU_TYPE_PAGE * MENU_PAGE_WORDS) / 64u,
-		MENU_TYPE_ATLAS_W / 64u, GS_PSMCT16S, MENU_TYPE_ATLAS_W, MENU_TYPE_ATLAS_H) ||
-		gs_upload(&chain, textures[4], MENU_LOGO_BYTES,
-			(video->tex_base + MENU_LOGO_PAGE * MENU_PAGE_WORDS) / 64u,
-			512u / 64u, GS_PSMCT16S, 512u, 128u) ||
-		gs_upload(&chain, textures[5], MENU_BUTTONS_BYTES,
-			(video->tex_base + MENU_BUTTONS_PAGE * MENU_PAGE_WORDS) / 64u,
-			256u / 64u, GS_PSMCT16S, 256u, 256u) ||
 		gs_upload(&chain, textures[6], MENU_PLANET_BYTES,
 			(video->tex_base + MENU_PLANET_PAGE * MENU_PAGE_WORDS) / 64u,
 			MENU_PLANET_SIZE / 64u, GS_PSMT8, MENU_PLANET_SIZE, MENU_PLANET_SIZE) ||
@@ -3056,21 +2255,6 @@ static int menu_upload_assets(video_t *video, void *dma_storage, size_t dma_byte
 	for (unsigned i = 0; i < 5u; ++i)
 		if (gs_upload(&chain, (const uint8_t *)textures[11] + i * 1024u, 1024u,
 			hd_clut_block + i * (MENU_HD_CLUT_WORDS / 64u), 1u, GS_PSMCT32, 16u, 16u)) return -1;
-	if (s_menu_mp_ui) {
-		const uint8_t *ui = (const uint8_t *)textures[12];
-		const uint8_t *header_clut = ui + 16u, *panel_clut = header_clut + 1024u;
-		const uint8_t *headers = panel_clut + 1024u, *panels = headers + MENU_UI_HEADER_BYTES;
-		const uint32_t clut_block = (video->tex_base + MENU_UI_CLUT_PAGE * MENU_PAGE_WORDS) / 64u;
-		if (gs_upload(&chain, headers, MENU_UI_HEADER_BYTES,
-			(video->tex_base + MENU_UI_HEADER_PAGE * MENU_PAGE_WORDS) / 64u,
-			MENU_UI_HEADER_W / 64u, GS_PSMT8, MENU_UI_HEADER_W, MENU_UI_HEADER_H * MENU_UI_HEADER_COUNT) ||
-			gs_upload(&chain, panels, MENU_UI_PANEL_BYTES,
-			(video->tex_base + MENU_UI_PANEL_PAGE * MENU_PAGE_WORDS) / 64u,
-			MENU_UI_PANEL_W / 64u, GS_PSMT8, MENU_UI_PANEL_W, MENU_UI_PANEL_H * MENU_UI_PANEL_COUNT) ||
-			gs_upload(&chain, header_clut, 1024u, clut_block, 1u, GS_PSMCT32, 16u, 16u) ||
-			gs_upload(&chain, panel_clut, 1024u, clut_block + MENU_UI_CLUT_WORDS / 64u, 1u, GS_PSMCT32, 16u, 16u))
-			return -1;
-	}
 	chain_end(&chain, 0); SyncDCache(dma_storage, (uint8_t *)dma_storage + chain_qwords(&chain) * 16u);
 	dma_channel_send_chain(DMA_CHANNEL_GIF, dma_storage, 0, 0, 0); dma_wait_fast();
 	return chain.overflow ? -1 : 0;
@@ -3104,38 +2288,75 @@ static void menu_read_input(menu_input *input, menu_pad_event events[4],
 	}
 }
 
-static void menu_join_players(hcu_main_menu_state *state, menu_pad_event events[4],
-	int allow_continue, int *suppress_confirm, int *suppress_back)
+/* A pad that is pulled out leaves its panel (a guest has no pad of its own). */
+static void menu_drop_unplugged(hcu_main_menu_state *state, const menu_pad_event events[4])
 {
 	unsigned p;
 	for (p = 0; p < 4u; ++p) {
-		int joined = (state->joined_mask >> p) & 1u;
-		if (!events[p].sample.connected && joined) {
-			/* A guest slot has no pad of its own; it stays until Down removes it. */
-			if ((state->guest_mask >> p) & 1u) continue;
-			state->joined_mask &= (uint8_t)~(1u << p); if (state->player_count) --state->player_count;
-			continue;
-		}
-		if (!events[p].sample.connected) continue;
-		{
-			unsigned old_profile = state->port_profile[p];
-			if (events[p].edges & MENU_PAD_LEFT) state->port_profile[p] = (uint8_t)menu_wrap(state->port_profile[p], -1, HCU_MAIN_MENU_PROFILE_COUNT);
-			if (events[p].edges & MENU_PAD_RIGHT) state->port_profile[p] = (uint8_t)menu_wrap(state->port_profile[p], 1, HCU_MAIN_MENU_PROFILE_COUNT);
-			if (p == 0 && old_profile != state->port_profile[p]) menu_profile_owner_changed(state);
-		}
-		if (!joined && (events[p].edges & PAD_BTN_CROSS)) {
-			(void)menu_storage_load_profile(state, state->port_profile[p]);
-			state->guest_mask &= (uint8_t)~(1u << p);
-			state->joined_mask |= (uint8_t)(1u << p); ++state->player_count; *suppress_confirm = 1;
-		} else if (!joined && (events[p].edges & PAD_BTN_TRIANGLE)) {
-			state->guest_mask |= (uint8_t)(1u << p);
-			state->joined_mask |= (uint8_t)(1u << p); ++state->player_count;
-		} else if (joined && allow_continue && (events[p].edges & PAD_BTN_CIRCLE)) {
-			state->joined_mask &= (uint8_t)~(1u << p); state->guest_mask &= (uint8_t)~(1u << p);
-			if (state->player_count) --state->player_count;
-			*suppress_back = 1;
-		}
+		const unsigned bit = 1u << p;
+		if (events[p].sample.connected || !(state->joined_mask & bit) || (state->guest_mask & bit)) continue;
+		state->joined_mask &= (uint8_t)~bit; state->selected_mask &= (uint8_t)~bit;
+		state->player_count = (uint8_t)menu_port_count(state);
 	}
+}
+
+/* Feeds each controller's presses to the join page (one panel per port: join, then pick a profile) and returns the
+ * HCU_JOIN_* flags of everything that happened. */
+static unsigned menu_join_pads(hcu_main_menu_state *state, const menu_pad_event events[4])
+{
+	unsigned p, used = 0;
+	menu_drop_unplugged(state, events);
+	for (p = 0; p < 4u; ++p) {
+		const int joined = (state->joined_mask >> p) & 1u;
+		unsigned edges = events[p].edges, ev = 0;
+		if (!events[p].sample.connected) continue;
+		if (edges & MENU_PAD_LEFT) ev |= HCU_JOIN_LEFT;
+		if (edges & MENU_PAD_RIGHT) ev |= HCU_JOIN_RIGHT;
+		/* Cross or Start joins; once joined, only Cross selects (Start then continues the whole group). */
+		if (edges & (joined ? PAD_BTN_CROSS : (PAD_BTN_CROSS | PAD_BTN_START))) ev |= HCU_JOIN_CONFIRM;
+		if (edges & PAD_BTN_CIRCLE) ev |= HCU_JOIN_BACK;
+		if (ev) used |= hcu_main_menu_join_event(state, p, ev);
+	}
+	return used;
+}
+
+/* The front-end package stays on disc (7 MB, far more than the menu's heap); the layer reads from it through this. */
+static int menu_frontend_read(void *user, uint32_t offset, void *dst, uint32_t bytes)
+{
+#if defined(__mips__)
+	const int token = *(const int *)user;
+	unsigned long got = 0;
+	if (hcu_file_bridge_seek(token, (long)offset, 0) < 0) return -1;
+	return hcu_file_bridge_read(token, dst, bytes, &got) && got == bytes ? 0 : -1;
+#else
+	(void)user; (void)offset; (void)dst; (void)bytes;
+	return -1;
+#endif
+}
+
+/* Opens D:\packages\menu_frontend.bin; returns its descriptor token (or -1) and size. */
+static int menu_open_frontend(unsigned long *size)
+{
+#if defined(__mips__)
+	int file = hcu_file_bridge_open("D:\\packages\\menu_frontend.bin", size);
+	if (file < 0 || !*size) {
+		printf("HALO_PS2_FAIL menu-ui package open rc=%d size=%lu\n", file, *size);
+		if (file >= 0) hcu_file_bridge_close(file);
+		return -1;
+	}
+	return file;
+#else
+	*size = 0;
+	return -1;
+#endif
+}
+
+static void menu_ui_vram(hcu_menu_ui_vram *vram)
+{
+	vram->font_page = MENU_UI_FONT_PAGE; vram->font_pages = MENU_UI_FONT_PAGES;
+	vram->font_clut_page = MENU_UI_FONT_CLUT_PAGE; vram->button_page = MENU_GLYPH_PAGE;
+	vram->clut_page = MENU_UI_CLUT_PAGE; vram->clut_slots = MENU_UI_CLUT_SLOTS;
+	vram->pool_page = MENU_UI_POOL_PAGE; vram->pool_pages = MENU_UI_POOL_PAGES;
 }
 
 #if defined(__mips__)
@@ -3155,12 +2376,29 @@ static int menu_theme_queue_loop(unsigned *seed, unsigned *played, unsigned *las
 }
 #endif
 
+static void menu_online(packet2_t *packet, const video_t *video, const hcu_main_menu_state *state)
+{
+	char label[32], value[48];
+	int count = hcu_online_menu_row_count();
+	int selected = hcu_online_menu_selected();
+	int first = selected > 5 ? selected - 5 : 0;
+	int i;
+	(void)state;
+	menu_page(packet, video, hcu_online_menu_title(), "CROSS SELECT   SQUARE REFRESH   CIRCLE BACK");
+	menu_text(packet, video, 40, 78, 1, 143, 199, 239, 0x80, hcu_online_menu_status());
+	for (i = 0; i < 6 && first + i < count; ++i) {
+		hcu_online_menu_row(first + i, label, sizeof label, value, sizeof value);
+		menu_row(packet, video, 32, 470, 110 + i * 40, first + i == selected, label, value);
+	}
+}
+
 enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 	void *dma_storage, size_t dma_bytes, arena_t *scratch)
 {
 	hcu_main_menu_state state; menu_input input; menu_pad_event events[4]; packet2_t packet;
 	enum hcu_main_menu_action action = HCU_MAIN_MENU_ACTION_NONE; size_t mark;
 	uint8_t *font; uint32_t *clut; unsigned frame = 0;
+	hcu_menu_pages pages; hcu_menu_ui_vram ui_vram; int frontend = -1; unsigned long frontend_size = 0; int pages_ok = 0;
 #if defined(__mips__)
 	/* Retail title1: the intro, then a loop recording picked at random each time the loop comes round (three of
 	 * them, never one twice before the others have played). theme_phase 0: intro not started, 1: waiting for the
@@ -3199,6 +2437,12 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		arena_release(scratch, mark); printf("HALO_PS2_FAIL main-menu asset upload\n"); return HCU_MAIN_MENU_ACTION_MULTIPLAYER;
 	}
 	free(texture_allocation);
+	menu_ui_vram(&ui_vram);
+	frontend = menu_open_frontend(&frontend_size);
+	pages_ok = frontend >= 0 && hcu_menu_pages_open(&pages, (uint32_t)frontend_size, menu_frontend_read, &frontend, &ui_vram,
+		video, dma_storage, dma_bytes) == 0;
+	if (!pages_ok) printf("HALO_PS2_FAIL menu-ui front-end package unusable (descriptor=%d bytes=%lu)\n", frontend,
+		frontend_size);
 	hcu_main_menu_state_init(&state);
 	hcu_boot_diag_note("card load", 0, 0, 0);
 	menu_storage_load(&state);
@@ -3220,7 +2464,7 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 			}
 		}
 	}
-	if (s_kept_ready) { memcpy(state.profiles, s_kept_profiles, sizeof(s_kept_profiles)); memcpy(state.saved_variants, s_kept_variants, sizeof(s_kept_variants)); }
+	if (s_kept_ready) { memcpy(state.profiles, s_kept_profiles, sizeof(s_kept_profiles)); memcpy(state.saved_variants, s_kept_variants, sizeof(s_kept_variants)); memcpy(state.gt.names, s_kept_gtnames, sizeof(s_kept_gtnames)); }
 	memset(&input, 0, sizeof(input)); memset(events, 0, sizeof(events)); memset(&packet, 0, sizeof(packet));
 	packet.max_qwords_count = MENU_PACKET_QW; packet.type = P2_TYPE_NORMAL; packet.mode = P2_MODE_NORMAL;
 	packet.base = packet.next = (qword_t *)dma_storage;
@@ -3246,7 +2490,8 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		menu_sound("sound\\music\\title1\\in", HCU_SOUND_EVENT_IMPULSE, 0);
 #endif
 	while (action == HCU_MAIN_MENU_ACTION_NONE) {
-		int up, down, left, right, confirm, back, start, suppress_confirm = 0, suppress_back = 0;
+		int up, down, left, right, confirm, back, start, retail;
+		unsigned connected = 0, pad;
 		unsigned previous_page = state.page;
 		/* Keep the selected 3D profile attached to the shared renderer state so it takes
 		 * effect on the first gameplay frame after the menu exits. */
@@ -3254,6 +2499,11 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		s_selected_render_profile = state.resolution; s_selected_fov = state.fov;
 		if (frame == 0) printf("HALO_PS2_LOCAL main-menu-frame stage=input\n");
 		menu_read_input(&input, events, &up, &down, &left, &right, &confirm, &back, &start);
+		if (up || down || left || right || confirm || back || start)
+			printf("HALO_PS2_LOCAL menu-nav page=%u row=%u item=%u up=%d down=%d left=%d right=%d confirm=%d back=%d\n",
+				state.page, state.row, state.item, up, down, left, right, confirm, back);
+		if (state.page == HCU_MAIN_MENU_PAGE_ONLINE)
+			hcu_link_net_pump();
 #if defined(__mips__)
 		hcu_spu_tick(menu_elapsed_ms());
 		/* The intro is 33.29 s; each next piece starts on the frame nearest the end of the one before (scheduled
@@ -3303,82 +2553,113 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		else if (up || down || left || right)
 			menu_sound("sound\\sfx\\ui\\cursor", HCU_SOUND_EVENT_IMPULSE, frame);
 #endif
+		if (hcu_menu_settings_handles(state.page)) {
+			/* the settings flow takes Square, Triangle, R1 and the keyboard's keys beside the merged arguments */
+			unsigned mask = 0, port;
+			for (port = 0; port < 4u; ++port) {
+				const unsigned edges = events[port].edges;
+				mask |= ((edges & PAD_BTN_CROSS) ? HCU_SET_CROSS : 0u) | ((edges & PAD_BTN_CIRCLE) ? HCU_SET_CIRCLE : 0u) |
+					((edges & PAD_BTN_SQUARE) ? HCU_SET_SQUARE : 0u) | ((edges & PAD_BTN_TRIANGLE) ? HCU_SET_TRIANGLE : 0u) |
+					((edges & PAD_BTN_START) ? HCU_SET_START : 0u) | ((edges & PAD_BTN_R1) ? HCU_SET_R1 : 0u);
+			}
+			hcu_menu_settings_buttons(&state, mask);
+		}
+#if defined(__mips__)
+		hcu_menu_settings_tick(&state, menu_elapsed_ms());
+#endif
 		if (state.page == HCU_MAIN_MENU_PAGE_CONNECT) {
-			menu_join_players(&state, events, 1, &suppress_confirm, &suppress_back);
-			/* One pad can still open the other split slots. Up adds a guest,
-			 * Down removes the highest one. Port 0 stays the physical pad. */
+			const unsigned used = menu_join_pads(&state, events);
+#ifdef HCU_MENU_TEST_GUESTS
+			/* Test builds only: one pad fills the other slots with guests (Up adds one, Down removes the last). */
 			if (up && state.player_count < 4u) {
 				unsigned p;
 				for (p = 0; p < 4u; ++p) {
 					if ((state.joined_mask >> p) & 1u) continue;
-					state.guest_mask |= (uint8_t)(1u << p);
-					state.joined_mask |= (uint8_t)(1u << p);
-					++state.player_count;
-					printf("HALO_PS2_LOCAL menu-split players=%u\n", state.player_count);
+					state.joined_mask |= (uint8_t)(1u << p); state.guest_mask |= (uint8_t)(1u << p);
+					state.selected_mask |= (uint8_t)(1u << p);
+					state.player_count = (uint8_t)menu_port_count(&state);
 					break;
 				}
-			} else if (down && state.player_count > 1u) {
+			} else if (down) {
 				unsigned p;
 				for (p = 4u; p-- > 0u; ) {
-					if (p == 0u || !((state.joined_mask >> p) & 1u)) continue;
-					state.joined_mask &= (uint8_t)~(1u << p);
-					state.guest_mask &= (uint8_t)~(1u << p);
-					--state.player_count;
+					if (!((state.guest_mask >> p) & 1u)) continue;
+					state.joined_mask &= (uint8_t)~(1u << p); state.guest_mask &= (uint8_t)~(1u << p);
+					state.selected_mask &= (uint8_t)~(1u << p);
+					state.player_count = (uint8_t)menu_port_count(&state);
 					break;
 				}
 			}
-			if (start && state.player_count) { state.page = HCU_MAIN_MENU_PAGE_MAP_SELECT; state.row = 0; }
-			else if (back && !suppress_back && !state.player_count) {
-				state.page = HCU_MAIN_MENU_PAGE_TYPE; state.row = HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;
+#endif
+			if (start && !(used & HCU_JOIN_USED)) (void)hcu_main_menu_join_continue(&state);
+			if (state.page == HCU_MAIN_MENU_PAGE_CONNECT && back && !used && !state.joined_mask) {
+				state.page = HCU_MAIN_MENU_PAGE_TYPE;
+				state.row = state.link_flow ? HCU_MAIN_MENU_TYPE_ONLINE : HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;
 			}
 		} else if (state.page == HCU_MAIN_MENU_PAGE_LOBBY) {
-			menu_join_players(&state, events, 0, &suppress_confirm, &suppress_back);
-			if (!state.player_count) { state.page = HCU_MAIN_MENU_PAGE_CONNECT; state.row = 0; }
-			else {
-				action = hcu_main_menu_step(&state, up, down, left, right,
-					(confirm && !suppress_confirm) || start, back);
+			unsigned p;
+			menu_drop_unplugged(&state, events);
+			for (p = 0; p < 4u; ++p) {
+				if (!events[p].sample.connected || !((state.joined_mask >> p) & 1u)) continue;
+				if (events[p].edges & MENU_PAD_LEFT) hcu_main_menu_pregame_team(&state, p, -1);
+				if (events[p].edges & MENU_PAD_RIGHT) hcu_main_menu_pregame_team(&state, p, 1);
 			}
+			if (!state.player_count) { state.page = HCU_MAIN_MENU_PAGE_CONNECT; state.row = 0; }
+			else action = hcu_main_menu_step(&state, up, down, 0, 0, confirm || start, back);
+		} else if (hcu_menu_gt_handles(state.page)) {
+			/* EDIT GAMETYPES: A is Cross, B Circle, X Square (delete), Y Triangle (create); Start also accepts. */
+			hcu_gt_input gt_in;
+			unsigned gp, gt_edges = 0;
+			for (gp = 0; gp < 4u; ++gp) gt_edges |= events[gp].edges;
+			memset(&gt_in, 0, sizeof(gt_in));
+			gt_in.up = up; gt_in.down = down; gt_in.left = left; gt_in.right = right;
+			gt_in.cross = confirm; gt_in.start = start; gt_in.circle = back;
+			gt_in.square = (gt_edges & PAD_BTN_SQUARE) != 0; gt_in.triangle = (gt_edges & PAD_BTN_TRIANGLE) != 0;
+			gt_in.now_ms = menu_elapsed_ms();
+			action = hcu_menu_gt_step(&state, &gt_in);
 		} else action = hcu_main_menu_step(&state, up, down, left, right,
 			confirm || start, back);
+		if (state.gt.dirty) {
+			/* a game type was saved or deleted: its profile record and the names file go to the card */
+			const unsigned owner = state.port_profile[0] % HCU_MAIN_MENU_PROFILE_COUNT;
+			state.gt.dirty = 0;
+			state.profile_present_mask |= (uint32_t)(1u << owner);
+			menu_storage_save_profile(&state, owner);
+			menu_storage_save_gt_names(&state);
+		}
 		/* Keep this captured value current even when the user changes settings and
 		 * starts a game before the next menu frame. */
 		s_selected_render_profile = state.resolution; s_selected_fov = state.fov;
 		video_set_render_profile(video, state.resolution);
-		if (state.page == HCU_MAIN_MENU_PAGE_PROFILE_SELECT &&
-			(events[0].edges & PAD_BTN_SQUARE) && hcu_main_menu_create_profile(&state)) {
-			menu_storage_save_profile(&state, state.profile_index);
-			printf("HALO_PS2_LOCAL profile-created slot=%u\n", state.profile_index + 1u);
+		if (state.page == HCU_MAIN_MENU_PAGE_ONLINE && (events[0].edges & PAD_BTN_SQUARE))
+			hcu_online_menu_refresh(&state);
+		{
+			/* what the settings flow wants on the card: profiles (SAVE CHANGES), deleted profiles, SYSTEM.DAT (leaving
+			 * VIDEO & AUDIO). A profile write never touches SYSTEM.DAT and the other way round. */
+			hcu_menu_settings_io io;
+			unsigned slot;
+			hcu_menu_settings_take_io(&state, &io);
+			for (slot = 0; slot < HCU_MAIN_MENU_PROFILE_COUNT; ++slot) {
+				if (io.delete_profiles & (1u << slot)) menu_storage_delete_profile(slot);
+				if (io.save_profiles & (1u << slot)) menu_storage_save_profile(&state, slot);
+			}
+			if (io.save_system) printf("HALO_PS2_LOCAL system-settings-save result=%d\n", menu_storage_save_system(&state));
 		}
-		if (previous_page == HCU_MAIN_MENU_PAGE_PROFILE_SELECT &&
-			state.page == HCU_MAIN_MENU_PAGE_PROFILE_EDIT)
-			(void)menu_storage_load_profile(&state, state.profile_index);
 		if (action == HCU_MAIN_MENU_ACTION_SAVE_SETTINGS) {
 			int saved = menu_storage_save(&state);
 			printf("HALO_PS2_LOCAL settings-save result=%d\n", saved);
 			action = HCU_MAIN_MENU_ACTION_NONE;
 		}
-		if (state.page != previous_page &&
-			(previous_page == HCU_MAIN_MENU_PAGE_PROFILE_EDIT ||
-			 previous_page == HCU_MAIN_MENU_PAGE_PROFILE_NAME))
-			state.profile_present_mask |= (uint32_t)(1u << state.profile_index);
 		memcpy(s_kept_profiles, state.profiles, sizeof(s_kept_profiles));
 		memcpy(s_kept_variants, state.saved_variants, sizeof(s_kept_variants)); s_kept_ready = 1;
+		memcpy(s_kept_gtnames, state.gt.names, sizeof(s_kept_gtnames));
 		if (state.page != previous_page && state.widescreen &&
-			(previous_page == HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_SETTINGS))
+			previous_page == HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS)
 			printf("HALO_PS2_LOCAL fov-default degrees=%u widescreen=anamorphic\n", (unsigned)state.fov);
-		if (state.page != previous_page &&
-			(previous_page == HCU_MAIN_MENU_PAGE_SAVE_VARIANT ||
-			 previous_page == HCU_MAIN_MENU_PAGE_MODE_OPTIONS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_PLAYER_OPTIONS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_ITEM_OPTIONS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_INDICATOR_OPTIONS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_PROFILE_EDIT ||
-			 previous_page == HCU_MAIN_MENU_PAGE_PROFILE_NAME ||
-			 previous_page == HCU_MAIN_MENU_PAGE_CONTROLS ||
-			 previous_page == HCU_MAIN_MENU_PAGE_SETTINGS))
-			menu_storage_save(&state);
 		s_menu_widescreen = state.widescreen != 0;
+		for (pad = 0; pad < 4u; ++pad) connected |= events[pad].sample.connected ? 1u << pad : 0u;
+		/* Frames are uploaded through the packet's own DMA storage, so this comes before the frame is built. */
+		retail = pages_ok && hcu_menu_pages_prepare(&pages, &state, connected, video, dma_storage, dma_bytes);
 		packet2_reset(&packet, 0); video_add_setup_env(video, &packet);
 		if (frame == 0) printf("HALO_PS2_LOCAL main-menu-frame stage=setup\n");
 		{ static const u8 top[3] = {2,5,14}, horizon[3] = {5,10,23}; video_add_sky(video, &packet, top, horizon, 310); }
@@ -3387,25 +2668,13 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		menu_space_background(&packet, video, frame);
 		menu_planet(&packet, video, frame);
 		menu_ring(&packet, video, frame);
-		switch (state.page) {
-		case HCU_MAIN_MENU_PAGE_TITLE: menu_title(&packet, video, &state, frame); break;
-		case HCU_MAIN_MENU_PAGE_CONNECT: menu_connect(&packet, video, &state, events); break;
-		case HCU_MAIN_MENU_PAGE_TYPE: menu_type_select(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_MAP_SELECT: menu_map_select(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT: menu_gametype_select(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_LOBBY: menu_lobby(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_GAME_OPTIONS: menu_game_options(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_MODE_OPTIONS: menu_mode_options(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_PLAYER_OPTIONS: menu_player_options(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_ITEM_OPTIONS: menu_item_options(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_INDICATOR_OPTIONS: menu_indicator_options(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_SAVE_VARIANT: menu_save_variant(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_SELECT: menu_profile_select(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_EDIT: menu_profile_edit(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_PROFILE_NAME: menu_profile_name_edit(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_CONTROLS: menu_controls(&packet, video, &state); break;
-		case HCU_MAIN_MENU_PAGE_VIDEO_SETTINGS: menu_video_settings(&packet, video, &state); break;
-		default: menu_settings(&packet, video, &state); break;
+		if (retail) hcu_menu_pages_draw(&pages, &state, connected, &packet, video);
+		else switch (state.page) {
+		/* the retail pages: a missing or failed front-end package leaves the background alone */
+		case HCU_MAIN_MENU_PAGE_TITLE: case HCU_MAIN_MENU_PAGE_CONNECT: case HCU_MAIN_MENU_PAGE_TYPE:
+		case HCU_MAIN_MENU_PAGE_MAP_SELECT: case HCU_MAIN_MENU_PAGE_GAMETYPE_SELECT: case HCU_MAIN_MENU_PAGE_LOBBY: break;
+		case HCU_MAIN_MENU_PAGE_ONLINE: menu_online(&packet, video, &state); break;
+		default: break; /* the settings pages are drawn from the front-end package only */
 		}
 		if ((size_t)(packet.next - packet.base) >= MENU_PACKET_QW - 16u) {
 			printf("HALO_PS2_FAIL main-menu packet full qwords=%u\n", (unsigned)(packet.next - packet.base));
@@ -3455,7 +2724,12 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		s_selected_session = state.session;
 		s_selected_session.player_count = state.player_count;
 		s_selected_session.widescreen = state.widescreen;
+		hcu_main_menu_fill_players(&state, s_selected_players, &s_selected_player_count);
 	}
+	if (pages_ok) hcu_menu_pages_close(&pages);
+#if defined(__mips__)
+	if (frontend >= 0) hcu_file_bridge_close(frontend);
+#endif
 	menu_ring_mesh_clear(); menu_sky_mesh_clear();
 	arena_release(scratch, mark);
 	printf("HALO_PS2_LOCAL main-menu-selected item=%s map=%s game=%s players=%u frames=%u\n",

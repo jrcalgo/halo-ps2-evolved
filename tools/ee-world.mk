@@ -89,6 +89,14 @@ EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_main.o \
 	$(WORLD_OUTPUT)/stream/hcu_input_bridge.o \
 	$(WORLD_OUTPUT)/stream/hcu_ingame_overlay.o \
 	$(WORLD_OUTPUT)/stream/hcu_main_menu.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_ui.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_pages.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_keyboard.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_gametypes.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_gametypes_ui.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_settings.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_settings_ui.o \
+	$(WORLD_OUTPUT)/stream/hcu_menu_link.o \
 	$(WORLD_OUTPUT)/stream/hcu_loading_screen.o \
 	$(WORLD_OUTPUT)/stream/hcu_sound_requests.o \
 	$(WORLD_OUTPUT)/stream/hcu_spu_playback.o \
@@ -115,7 +123,13 @@ EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_main.o \
 	$(WORLD_OUTPUT)/stream/hcu_local_setup.o \
 	$(WORLD_OUTPUT)/stream/hcu_filexio_irx.o \
 	$(WORLD_OUTPUT)/stream/ctag_ps2_backend.o \
-	$(WORLD_OUTPUT)/stream/hcu_c3_tz.o
+	$(WORLD_OUTPUT)/stream/hcu_c3_tz.o \
+	$(WORLD_OUTPUT)/stream/hcu_link.o \
+	$(WORLD_OUTPUT)/stream/hcu_link_net.o \
+	$(WORLD_OUTPUT)/stream/hcu_net_irx.o \
+	$(WORLD_OUTPUT)/stream/hcu_online_menu.o \
+	$(WORLD_OUTPUT)/stream/hcu_online_predict.o \
+	$(WORLD_OUTPUT)/stream/hcu_online_runtime.o
 ifeq ($(WORLD_HCU_OPL_DIAG_TELEMETRY),1)
 EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_opl_diag_telemetry.o
 endif
@@ -207,7 +221,8 @@ $(WORLD_OUTPUT)/c2/%.h: tools/c2_profile_image_header.py
 	python3 -I tools/c2_profile_image_header.py --row $* \
 		--package-root "$(WORLD_HCU_PROFILE_PACKAGE_ROOT)" --output $@
 
-$(WORLD_OUTPUT)/stream/hcu_main.o: src/stream/hcu_main.c src/stream/hcu_main_menu.h hcu-profile-force \
+WORLD_HCU_MAIN_SOURCE ?= src/stream/hcu_main.c
+$(WORLD_OUTPUT)/stream/hcu_main.o: $(WORLD_HCU_MAIN_SOURCE) src/stream/hcu_main_menu.h hcu-profile-force \
 	$(if $(WORLD_HCU_PARTITION_PROFILE),$(WORLD_OUTPUT)/c2/$(WORLD_HCU_PARTITION_PROFILE).h)
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc \
@@ -230,6 +245,45 @@ $(WORLD_OUTPUT)/stream/hcu_main.o: src/stream/hcu_main.c src/stream/hcu_main_men
 $(WORLD_OUTPUT)/stream/hcu_main_menu.o: src/stream/hcu_main_menu.c src/stream/hcu_main_menu.h hcu-profile-force \
 	src/stream/assets/ps2_button_glyphs.rgb5a1
 	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -I$(HCU_ROOT)/source -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_ui.o: src/stream/hcu_menu_ui.c src/stream/hcu_menu_ui.h src/stream/hcu_menu_screens.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_pages.o: src/stream/hcu_menu_pages.c src/stream/hcu_menu_pages.h src/stream/hcu_menu_ui.h \
+	src/stream/hcu_main_menu.h src/stream/hcu_menu_gametypes.h src/stream/hcu_menu_gametypes_ui.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_gametypes.o: src/stream/hcu_menu_gametypes.c src/stream/hcu_menu_gametypes.h \
+	src/stream/hcu_main_menu.h src/stream/hcu_menu_keyboard.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_gametypes_ui.o: src/stream/hcu_menu_gametypes_ui.c src/stream/hcu_menu_gametypes_ui.h \
+	src/stream/hcu_menu_gametypes.h src/stream/hcu_menu_pages.h src/stream/hcu_menu_ui.h src/stream/hcu_menu_keyboard.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_settings.o: src/stream/hcu_menu_settings.c src/stream/hcu_menu_settings.h \
+	src/stream/hcu_main_menu.h src/stream/hcu_menu_keyboard.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_settings_ui.o: src/stream/hcu_menu_settings_ui.c src/stream/hcu_menu_settings_ui.h \
+	src/stream/hcu_menu_settings.h src/stream/hcu_menu_pages.h src/stream/hcu_menu_ui.h src/stream/hcu_menu_keyboard.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_keyboard.o: src/stream/hcu_menu_keyboard.c src/stream/hcu_menu_keyboard.h \
+	src/stream/hcu_menu_ui.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_menu_link.o: src/stream/hcu_menu_link.c src/stream/hcu_menu_link.h src/stream/hcu_menu_pages.h \
+	src/stream/hcu_online_menu.h src/stream/hcu_link.h
+	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
 $(WORLD_OUTPUT)/stream/hcu_c3_tz.o: src/stream/hcu_c3_tz.c
@@ -239,6 +293,48 @@ $(WORLD_OUTPUT)/stream/hcu_c3_tz.o: src/stream/hcu_c3_tz.c
 $(WORLD_OUTPUT)/stream/hcu_file_bridge.o: src/stream/hcu_file_bridge.c
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_link.o: src/stream/hcu_link.c src/stream/hcu_link.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_link_net.o: src/stream/hcu_link_net.c src/stream/hcu_link.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+HCU_NET_DEV9_IRX ?= $(PS2SDK)/iop/irx/ps2dev9.irx
+HCU_NET_NETMAN_IRX ?= $(PS2SDK)/iop/irx/netman.irx
+HCU_NET_SMAP_IRX ?= $(PS2SDK)/iop/irx/smap.irx
+
+$(WORLD_OUTPUT)/stream/hcu_net_irx.o: src/stream/hcu_net_irx.S \
+	$(HCU_NET_DEV9_IRX) $(HCU_NET_NETMAN_IRX) $(HCU_NET_SMAP_IRX)
+	@mkdir -p $(@D)
+	$(EE_CC) -G0 -x assembler-with-cpp \
+		-DHCU_NET_DEV9_IRX=\"$(HCU_NET_DEV9_IRX)\" \
+		-DHCU_NET_NETMAN_IRX=\"$(HCU_NET_NETMAN_IRX)\" \
+		-DHCU_NET_SMAP_IRX=\"$(HCU_NET_SMAP_IRX)\" \
+		-c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_online_menu.o: src/stream/hcu_online_menu.c src/stream/hcu_online_menu.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_online_predict.o: src/stream/hcu_online_predict.c src/stream/hcu_online_predict.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_online_runtime.o: src/stream/hcu_online_runtime.c src/stream/hcu_link.h src/stream/hcu_online_predict.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc \
+		-fms-extensions -fshort-wchar \
+		-I$(HCU_ROOT)/port/ps2/include -I$(HCU_ROOT)/source \
+		-I$(HCU_ROOT)/source/cseries -I$(HCU_ROOT)/source/memory \
+		-I$(HCU_ROOT)/source/math -I$(HCU_ROOT)/source/game \
+		-I$(HCU_ROOT)/source/objects -I$(HCU_ROOT)/source/tag_files \
+		-I$(HCU_ROOT)/port/include \
+		-DHALO_PS2=1 \
+		-include $(HCU_ROOT)/port/ps2/include/halo_ps2_prefix.h \
+		-c $< -o $@
 
 $(WORLD_OUTPUT)/stream/hcu_loading_screen.o: src/stream/hcu_loading_screen.c src/stream/hcu_loading_screen.h
 	@mkdir -p $(@D)
@@ -495,9 +591,13 @@ $(WORLD_OUTPUT)/game/%.o: src/game/%.c
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
 EE_LIBS = -ldraw -lgraph -lpacket2 -ldma -ldebug -lpad -lmtap -lmc -lm
+ifeq ($(WORLD_HCU_GAMEPLAY),1)
+EE_LIBS += -lps2ip -lnetman
+endif
 EE_INCS = -I$(ENGINE)/src
 EE_CFLAGS = -std=gnu11 -Wall -Wextra -Wno-unused-parameter -MMD -MP -G0 \
-	-ffile-prefix-map=$(PS2SDK)=/ps2sdk
+	-ffile-prefix-map=$(PS2SDK)=/ps2sdk \
+	-DBSP_SCREEN_EFFECT_SOURCE_PAGES=64u
 EE_CFLAGS += $(EE_OPTFLAGS)
 ifeq ($(WORLD_HCU_PACKED_IRX),1)
 EE_CFLAGS += -DHALO_PS2_PACKED_IRX=1
