@@ -54,11 +54,13 @@ and the guest keeps CE's default profiles.
   produced `player-cfg=P42000a80`, `chain-profiles applied=1` and, in play, an inverted right stick (stick up looked down) at
   the sensitivity-10 rate (about 78 degrees in 0.6 s). The SOUTHPAW thumbstick preset was also verified (`player-cfg=P42080a80`: holding the right stick up moved the player
   forward instead of pitching the view). Armour colour, the button preset and flight invert were not exercised.
-- Caveat for the HEAD+patch guests: they are built from the committed submodule tree only. The shipped ELFs of 2026-11-11 were built from
-  the working tree and contain work that is not at HEAD (`s_camo_shimmer`, `s_fov_zoom_ratios`, ...), and a HEAD+patch four-player
-  Blood Gulch drew only three viewports. They are fine for checking the profile hand-off but are not a replacement for the shipped
-  ELFs. Until the submodule merge is resolved, the shipped ELFs stay in `build/c3/<map>/` and do not apply profiles; the HEAD+patch
-  builds are kept in `~/.cache/hbtmp/headpatch-elfs/`.
+- Caveat for guests built this way (`tools/build_guest_from_ce_head.sh`: submodule HEAD + the four staged pre-merge `port/ps2` files + the
+  patch): they also compile the parent's current working tree, which is newer than the shipped ELFs of 2026-11-11 16:53 (the lwIP link code adds
+  about 1 MB, and several `src/stream` files changed after that build). A four-player Blood Gulch on such a guest drew three viewports and no
+  HUD with texture-cache defers, where the shipped guest drew four viewports with HUD, so they are not a drop-in replacement. They are good for
+  checking the profile hand-off (the one-, two- and four-player token and `chain-profiles applied=N` checks above ran on them). The shipped ELFs
+  stay in `build/c3/<map>/` and do not apply profiles; the first HEAD+patch builds are in `~/.cache/hbtmp/headpatch-elfs/`. Shipping profile
+  application needs a guest built from one coherent tree, i.e. after the submodule merge is resolved.
 - Building the guest while `submodules/halo-ce-universal` is mid-merge: `tools/build_guest_from_ce_head.sh <map>` relinks from the
   submodule HEAD plus `patches/halo-ce-universal-chain-players.patch` through a private bind mount. The merged working tree
   itself links but halts about 11 seconds into a match (the upstream tag/bsp/script/text validators need a PS2 adaptation).
