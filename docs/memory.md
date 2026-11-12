@@ -1,27 +1,28 @@
 # Memory record
 
-M11's memory acceptance is met by the measurements below. The versioned split is `config/memory-budget.json` version 6. A byte counted in two regions is a failed account. Version 3 spent 262,144 bytes of the reserve on `elf_static`; version 4 spent a further 131,072 bytes (both user-approved 2026-10-24). Version 5 moved 524,288 bytes from the reserve to `texture_cache` (user-approved 2026-10-25) so the C3 object residency pool grows from 1,547,648 to 2,071,936 bytes. Version 6 moved a further 2,097,152 bytes from the reserve to `texture_cache` (user-approved 2026-10-27 for the frozen lineage, adopted into the main lineage 2026-10-29) so the C3 object model-cache arena grows from 2,071,936 to 4,169,088 bytes. The reserve is now 2,752,512 bytes. See `docs/reports/m3-c3-budget-v6-2026-10-29.md`.
+M11's memory acceptance is met by the measurements below. The versioned split is `config/memory-budget.json` version 13. A byte counted in two regions is a failed account. Version 3 spent 262,144 bytes of the reserve on `elf_static`; version 4 spent a further 131,072 bytes (both user-approved 2026-10-24). Version 5 moved 524,288 bytes from the reserve to `texture_cache` (user-approved 2026-10-25) so the C3 object residency pool grows from 1,547,648 to 2,071,936 bytes. Version 6 moved a further 2,097,152 bytes from the reserve to `texture_cache` (user-approved 2026-10-27 for the frozen lineage, adopted into the main lineage 2026-10-29) so the C3 object model-cache arena grows from 2,071,936 to 4,169,088 bytes. Versions 7 and 8 moved 65,536 bytes each from the reserve to `elf_static`. Version 9 (user-approved 2026-11-09) moved 1,048,576 bytes from the reserve to `texture_cache`: the full-resolution Blood Gulch terrain textures and detail maps grew that map's TEXS chunk from 406,016 to 1,215,360 bytes, which comes out of the same owner's C3 object residency pool, so models, trees and players were being evicted more often. The pool grows back by 1 MiB. Version 10 moves 202,112 bytes from that reserve into `online_link` for the Halo 64 Link packet buffer and the clamped remote snapshot. Version 11 moves 131,072 bytes from the reserve to `elf_static` after the online TCP client grew the Beaver Creek gameplay ELF to 2,715,524 file-backed bytes (`_fbss` 0x397000, past 0x380000). Version 12 moves 65,536 bytes more from the reserve to `elf_static` so the embedded DEV9, NETMAN and SMAP images fit in a network-enabled ELF: Blood Gulch had 32,970 bytes of file-backed headroom and the three images are about 38 KB. Version 13 moves 655,360 bytes from the reserve to `resident_gameplay`. After the executable's own static data is charged there, the remainder was 3,974,568 bytes, and the largest map needs 4,542,288 bytes for the game state plus its tag-claim scratch. The reserve is now 518,784 bytes. See `docs/reports/m3-c3-budget-v6-2026-10-29.md`.
 
 ## Budget
 
-The contract is 28,704,768 bytes committed plus a 4,849,664-byte reserve, 32 MiB total (33,554,432 bytes). Version 4 was 28,180,480 committed plus 5,373,952 reserve. Version 3 was 28,049,408 committed plus 5,505,024 reserve. Version 2 was 27,787,264 committed plus 5,767,168 reserve. Host checks reject a total other than that and reject overlapping claims. Those checks do not run on the EE.
+The contract is 33,035,648 bytes committed plus a 518,784-byte reserve, 32 MiB total (33,554,432 bytes). Version 4 was 28,180,480 committed plus 5,373,952 reserve. Version 3 was 28,049,408 committed plus 5,505,024 reserve. Version 2 was 27,787,264 committed plus 5,767,168 reserve. Host checks reject a total other than that and reject overlapping claims. Those checks do not run on the EE.
 
 | Region | Bytes | Role |
 |---|---:|---|
 | system_kernel | 1,572,864 | kernel, stacks, IOP/EE buffers |
-| elf_static | 2,490,368 | executable sections, constants, static tables |
-| resident_gameplay | 6,815,744 | permanent data |
+| elf_static | 2,818,048 | executable sections, constants, static tables (v11: +131,072, v12: +65,536) |
+| resident_gameplay | 7,471,104 | permanent data (v13: +655,360) |
 | current_bsp | 6,291,456 | map data |
-| texture_cache | 6,815,744 | EE RAM for textures and lightmaps (v5: +524,288, v6: +2,097,152) |
+| texture_cache | 7,864,320 | EE RAM for textures and lightmaps (v5: +524,288, v6: +2,097,152, v9: +1,048,576) |
 | dynamic_simulation | 2,621,440 | dynamic pool |
 | dma_commands | 1,179,648 | DMA buffers |
 | streaming | 1,572,864 | streaming pool |
 | checkpoint | 524,288 | checkpoint storage |
 | audio | 524,288 | audio staging |
 | frame_scratch | 393,216 | frame scratch |
-| uncommitted_reserve | 2,752,512 | reserve |
+| online_link | 202,112 | Halo 64 Link packets and the clamped remote snapshot |
+| uncommitted_reserve | 518,784 | reserve |
 
-`elf_static` holds only the file-backed ELF bytes (PROGBITS, allocated). ELF NOBITS (`_end - _fbss`) is charged to `resident_gameplay` at boot, not to `elf_static`. Physically the file-backed sections must end by 0x00360000 (1 MiB low kernel plus `elf_static`), the boot backing must end by the reserve start 0x01ae0000 (v5), and the reserve is [0x01ae0000, 0x01f80000). The top 512 KiB [0x01f80000, 0x02000000) holds the kernel stack. The version 3 note: 262,144 B moved from the uncommitted reserve to `elf_static` after the production gameplay ELF's file-backed bytes measured 2,193,924 B against 2,097,152 B. See `docs/reports/m2-c2-budget-v3-2026-10-24.md`. The version 4 note: 131,072 B more moved after the C3 production gameplay ELF measured 2,361,604 file-backed bytes against 2,359,296 B (2,308 B over). See `docs/reports/m3-c3-budget-v4-2026-10-24.md`.
+`elf_static` holds only the file-backed ELF bytes (PROGBITS, allocated). ELF NOBITS (`_end - _fbss`) is charged to `resident_gameplay` at boot, not to `elf_static`. Physically the file-backed sections must end by 0x003b0000 (1 MiB low kernel plus `elf_static`), the boot backing must end by the reserve start 0x01f11580 (v14), and the reserve is [0x01f11580, 0x01f80000). The top 512 KiB [0x01f80000, 0x02000000) holds the kernel stack. The version 3 note: 262,144 B moved from the uncommitted reserve to `elf_static` after the production gameplay ELF's file-backed bytes measured 2,193,924 B against 2,097,152 B. See `docs/reports/m2-c2-budget-v3-2026-10-24.md`. The version 4 note: 131,072 B more moved after the C3 production gameplay ELF measured 2,361,604 file-backed bytes against 2,359,296 B (2,308 B over). See `docs/reports/m3-c3-budget-v4-2026-10-24.md`.
 
 Stacks stay inside `system_kernel` until a measured split is versioned. GS VRAM is a separate 4 MiB store and is not one of these EE regions.
 

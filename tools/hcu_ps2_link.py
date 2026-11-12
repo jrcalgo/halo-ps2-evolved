@@ -352,6 +352,10 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         "#include <xbdm.h>",
         "#include <string.h>",
         "",
+        "/* The EE has no libgcc atomics; the merged CE sources take two debug/places spin locks with them. */",
+        "__attribute__((weak)) unsigned int __sync_lock_test_and_set_4(volatile void *ptr, unsigned int value)",
+        "{ volatile unsigned int *p = (volatile unsigned int *)ptr; unsigned int old = *p; *p = value; return old; }",
+        "",
     ]
     missing = []
     for name in names:
@@ -389,6 +393,24 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         if name == "platform_log":
             lines.append("void platform_log(const char *format, ...) {}")
             continue
+        # The gameplay ELF supplies the real client. The closure image only
+        # needs a weak no-op so this link succeeds before that object exists.
+        if name == "hcu_link_score_count":
+            lines.append("__attribute__((weak)) int hcu_link_score_count(void) { return 0; }")
+            continue
+        if name == "hcu_link_score_at":
+            lines.append("__attribute__((weak)) int hcu_link_score_at(int index, char *name, int cap, int *score, int *local_player) { (void)index; (void)name; (void)cap; (void)score; (void)local_player; return 0; }")
+            continue
+        if name == "hcu_online_after_objects":
+            lines.append("__attribute__((weak)) void hcu_online_after_objects(void) {}")
+            continue
+        if name == "custom_edition_structure_bsp_proc_set":
+            # declared only in the Linux port's cache_file_formats.h; the PS2 build has no custom-edition BSP validator
+            lines.append("__attribute__((weak)) void custom_edition_structure_bsp_proc_set(void *proc) {}")
+            continue
+        if name == "hcu_online_note_action":
+            lines.append("__attribute__((weak)) void hcu_online_note_action(void const *action) {}")
+            continue
         found = find_declaration(name, texts, tops)
         if not found:
             missing.append(name)
@@ -411,7 +433,7 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         if rtype == "void":
             body = ""
         else:
-            body = f"{rtype} result; memset(&result, 0, sizeof(result)); return result;"
+            body = f"{rtype} hcu_stub_result; memset(&hcu_stub_result, 0, sizeof(hcu_stub_result)); return hcu_stub_result;"
         linkage = "__attribute__((weak)) " if name in weak_names else ""
         lines.append(f"{linkage}{rtype} {name}({params}) {{ {body} }}")
     return "\n".join(lines) + "\n", missing
