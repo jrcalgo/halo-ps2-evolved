@@ -388,6 +388,8 @@ PORT_INACTIVE_STUBS = {
     "vehicle_riding_jump_frame": (
         "void vehicle_riding_jump_frame(struct vehicle_riding_state const *state, real_vector3d *jump_frame) {"
         " (void)state; jump_frame->i = jump_frame->j = jump_frame->k = 0.f; }"),
+    # TRUE: no passenger reticle projection is active, so the weapon reticle draws as usual (FALSE returns before drawing it)
+    "passenger_camera_reticle_begin": "boolean passenger_camera_reticle_begin(short local_player_index, long weapon_index) { (void)local_player_index; (void)weapon_index; return TRUE; }",
     "coop_spectate_unit": "long coop_spectate_unit(short local_player_index) { (void)local_player_index; return NONE; }",
     "halo_model_detail_scale": "float halo_model_detail_scale(int level) { (void)level; return 1.0f; }",
     "halo_stick_dead_range": "short halo_stick_dead_range(short stick) { (void)stick; return 9000; }",
