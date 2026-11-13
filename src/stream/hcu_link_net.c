@@ -276,16 +276,16 @@ int hcu_link_net_prepare(void)
 int hcu_link_net_start(const char *host, unsigned port)
 {
 	t_ip_info info;
-	if (s_phase == PHASE_UP && s_fd >= 0) return 0;
 	memset(s_host, 0, sizeof s_host);
 	if (host && host[0])
 		strncpy(s_host, host, sizeof s_host - 1);
 	else
 		memcpy(s_host, "192.168.1.224", 14);
 	s_port = port ? port : HCU_LINK_PORT_DEFAULT;
-	/* Queued before the menu queues LIST, and sent only after the socket
-	 * connects. Nothing is received first. */
+	/* A socket that is already up still needs HELLO. Re-entering Online
+	 * clears the list, and LIST alone is not a new session. */
 	hcu_link_queue_hello("ps2");
+	if (s_phase == PHASE_UP && s_fd >= 0) return 0;
 	if (s_phase == PHASE_IDLE || s_phase == PHASE_FAILED || s_phase == PHASE_UP) {
 		s_wait = 0;
 		if (!s_lwip_ready)
