@@ -35,7 +35,8 @@ enum hcu_link_type {
 	HCU_LINK_FRAME_END = 71,
 	HCU_LINK_SELF = 72,
 	HCU_LINK_SCORES = 73,
-	HCU_LINK_WORLD_OBJECTS = 74
+	HCU_LINK_WORLD_OBJECTS = 74,
+	HCU_LINK_DAMAGE = 75
 };
 
 enum hcu_link_state {
@@ -99,6 +100,17 @@ typedef struct hcu_link_world_object {
  * after every record has passed bounds and finite-value checks. */
 int hcu_link_player_snapshot(uint32_t *serial, const hcu_link_player_state **players);
 int hcu_link_world_snapshot(uint32_t *serial, const hcu_link_world_object **objects);
+
+/* A damage effect the Link's player took: damage effect tag by name hash, scale, total damage, world direction and the
+ * lit indicator bits (0 up, 1 left/right pair, 2 down, 3 the other side). serial grows with each new event. */
+typedef struct hcu_link_damage {
+	uint32_t serial, definition;
+	float scale, total_damage, dx, dy, dz;
+	uint8_t indicators;
+} hcu_link_damage;
+/* Returns 1 and the newest event when its serial is past *seen (then advances it), else 0. */
+int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out);
+int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out);
 
 int hcu_link_encode(uint8_t *dst, int cap, int type, const uint8_t *payload,
 	int payload_len, uint16_t sequence);

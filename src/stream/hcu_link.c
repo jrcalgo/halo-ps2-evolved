@@ -27,6 +27,7 @@ static int s_player_count;
 static uint32_t s_player_serial;
 static hcu_link_world_object s_world_objects[HCU_LINK_WORLD_OBJECTS_MAX];
 static int s_world_object_count;
+static hcu_link_damage s_damage;
 static uint32_t s_world_object_serial;
 static int s_load_pending;
 static char s_load_map[32];
@@ -495,6 +496,7 @@ void hcu_link_reset(void)
 	s_player_serial = 0;
 	s_world_object_count = 0;
 	s_world_object_serial = 0;
+	memset(&s_damage, 0, sizeof s_damage);
 	s_load_pending = 0;
 	s_load_mode[0] = '\0';
 	s_load_engine = 0;
@@ -652,6 +654,32 @@ static int ingest_world_objects(const uint8_t *payload, int len)
 	return 0;
 }
 
+int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out)
+{
+	hcu_link_damage d;
+	if (!payload || !out || len != 29) return -1;
+	d.serial = rd_u32(payload);
+	d.definition = rd_u32(payload + 4);
+	d.scale = rd_f32(payload + 8);
+	d.total_damage = rd_f32(payload + 12);
+	d.dx = rd_f32(payload + 16);
+	d.dy = rd_f32(payload + 20);
+	d.dz = rd_f32(payload + 24);
+	d.indicators = (uint8_t)(payload[28] & 15u);
+	if (!d.serial || d.definition == 0xffffffffu || !isfinite(d.scale) || !isfinite(d.total_damage) ||
+		!isfinite(d.dx) || !isfinite(d.dy) || !isfinite(d.dz)) return -1;
+	*out = d;
+	return 0;
+}
+
+int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out)
+{
+	if (!seen || !out || !s_damage.serial || s_damage.serial == *seen) return 0;
+	*seen = s_damage.serial;
+	*out = s_damage;
+	return 1;
+}
+
 static int ingest_players(const uint8_t *payload, int len)
 {
 	hcu_link_player_state next[HCU_LINK_PLAYERS_MAX];
@@ -750,6 +778,10 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		(void)ingest_players(payload, len);
 	} else if (type == HCU_LINK_WORLD_OBJECTS) {
 		(void)ingest_world_objects(payload, len);
+	} else if (type == HCU_LINK_DAMAGE) {
+		hcu_link_damage d;
+		if (hcu_link_parse_damage(payload, len, &d) == 0 &&
+			(!s_damage.serial || (int32_t)(d.serial - s_damage.serial) > 0)) s_damage = d;
 	}
 	return 0;
 }

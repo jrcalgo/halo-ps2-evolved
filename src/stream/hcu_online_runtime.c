@@ -12,6 +12,7 @@
 #include "game/game.h"
 #include "game/players.h"
 #include "objects/objects.h"
+#include "effects/player_effects.h"
 #undef strnlen
 #undef random
 
@@ -73,6 +74,8 @@ static void lock_local_damage(void)
 		object->object.damage_flags |= (1u << _object_cannot_take_damage_bit);
 }
 
+static void apply_damage(void);
+
 static void apply_tick(void)
 {
 	struct object_datum *object;
@@ -82,6 +85,7 @@ static void apply_tick(void)
 	int player_count, i;
 	if (!hcu_chain_online) return;
 	object = local_object();
+	apply_damage();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
 	if (object && world_serial && world_serial != s_local_world_serial) {
 		for (i = 0; i < player_count; ++i) {
@@ -192,6 +196,46 @@ static unsigned long name_hash(const char *name)
 #if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
 static unsigned s_world_probe_rows;
 #endif
+/* A damage effect the Link's player took: the console runs no damage of its own online, so the Link names the effect by
+ * its tag's name hash and the console plays it through the engine's player effects (screen flash, shake, rumble, and the
+ * indicators the HUD lights). */
+static uint32_t s_damage_seen;
+
+static long damage_tag_by_hash(unsigned long hash)
+{
+	struct hcu_tag_iterator it;
+	long tag;
+	tag_iterator_new(&it, 'jpt!');
+	for (tag = tag_iterator_next(&it); tag != NONE; tag = tag_iterator_next(&it)) {
+		char const *name = tag_get_name(tag);
+		if (name && name_hash(name) == hash) return tag;
+	}
+	return NONE;
+}
+
+static void apply_damage(void)
+{
+	hcu_link_damage damage;
+	struct player_effect_port_event event;
+	long tag;
+	if (!hcu_link_take_damage(&s_damage_seen, &damage)) return;
+	tag = damage_tag_by_hash((unsigned long)damage.definition);
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	printf("HALO_PS2_PROBE damage serial=%u hash=%08x tag=%ld scale=%.2f total=%.1f ind=%u\n", damage.serial,
+		(unsigned)damage.definition, tag, (double)damage.scale, (double)damage.total_damage, (unsigned)damage.indicators);
+	#endif
+	if (tag == NONE) return;
+	memset(&event, 0, sizeof event);
+	event.definition_index = tag;
+	event.scale = damage.scale;
+	event.total_damage = damage.total_damage;
+	event.direction.i = damage.dx;
+	event.direction.j = damage.dy;
+	event.direction.k = damage.dz;
+	event.indicators = damage.indicators;
+	player_effect_port_apply_event(local_player_get_player_index(0), &event);
+}
+
 static long object_tag_by_hash(unsigned long hash)
 {
 	enum { TABLE_MAX = 192 };
