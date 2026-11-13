@@ -11,6 +11,9 @@
 #define HCU_LINK_PAYLOAD_MAX 4096
 #define HCU_LINK_PACKET_MAX (HCU_LINK_HEADER_SIZE + HCU_LINK_PAYLOAD_MAX)
 #define HCU_LINK_GAMES_MAX 32
+#define HCU_LINK_PLAYERS_MAX 16
+/* 5-byte frame prefix + 90 x 44-byte records fits the 4096-byte H6 payload. */
+#define HCU_LINK_WORLD_OBJECTS_MAX 90
 #define HCU_LINK_PORT_DEFAULT 6467u
 
 enum hcu_link_type {
@@ -30,7 +33,9 @@ enum hcu_link_type {
 	HCU_LINK_ENDED = 69,
 	HCU_LINK_OBJECTS = 70,
 	HCU_LINK_FRAME_END = 71,
-	HCU_LINK_SCORES = 73
+	HCU_LINK_SELF = 72,
+	HCU_LINK_SCORES = 73,
+	HCU_LINK_WORLD_OBJECTS = 74
 };
 
 enum hcu_link_state {
@@ -49,7 +54,7 @@ enum hcu_link_kind {
 
 typedef struct hcu_link_game {
 	uint32_t id;
-	uint8_t players, most, kind;
+	uint8_t players, most, kind, engine, teams;
 	char name[32];
 	char map[32];
 	char game_type[24];
@@ -73,6 +78,27 @@ typedef struct hcu_link_self {
 	float yaw, pitch;
 	float health, shields;
 } hcu_link_self;
+
+typedef struct hcu_link_player_state {
+	uint32_t player_id;
+	uint32_t unit_id;
+	uint8_t alive, local, team;
+	float x, y, z, yaw, health, shields;
+} hcu_link_player_state;
+
+/* Authoritative renderable native object state. Definition is the shared CE
+ * object definition/tag index used to resolve the PS2 map model resource. */
+typedef struct hcu_link_world_object {
+	uint32_t id, generation, definition;
+	uint16_t type, flags;
+	float x, y, z, yaw, scale;
+	float health, shields;
+} hcu_link_world_object;
+
+/* One complete, authoritative player table. It replaces the prior table only
+ * after every record has passed bounds and finite-value checks. */
+int hcu_link_player_snapshot(uint32_t *serial, const hcu_link_player_state **players);
+int hcu_link_world_snapshot(uint32_t *serial, const hcu_link_world_object **objects);
 
 int hcu_link_encode(uint8_t *dst, int cap, int type, const uint8_t *payload,
 	int payload_len, uint16_t sequence);
@@ -108,6 +134,7 @@ const char *hcu_link_status(void);
 int hcu_link_games(const hcu_link_game **games);
 int hcu_link_take_load(char *map, int map_cap, int *teams, int *team);
 const char *hcu_link_load_token(void);
+unsigned hcu_link_load_engine(void);
 int hcu_link_latest_self(hcu_link_self *self);
 int hcu_link_in_lobby(void);
 /* Session scoreboard. marks bits stick across packets in one connection:

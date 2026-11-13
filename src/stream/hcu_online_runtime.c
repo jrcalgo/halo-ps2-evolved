@@ -1,5 +1,9 @@
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
+#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+#include <stdio.h>
+#endif
 /* cseries and the game headers declare strnlen and random with the Xbox
  * signatures. newlib already declared them above; hide the Xbox names. */
 #define strnlen halo_online_hide_strnlen
@@ -11,8 +15,14 @@
 #undef strnlen
 #undef random
 
+/* struct tag_iterator (source/cache/cache_files.h): 20 bytes, walked with tag_iterator_next. */
+struct hcu_tag_iterator { unsigned char reserved0[4]; long absolute_index; unsigned char reserved8[8]; long group_tag; };
+void tag_iterator_new(struct hcu_tag_iterator *iterator, long group_tag);
+long tag_iterator_next(struct hcu_tag_iterator *iterator);
+char *tag_get_name(long tag_index);
 #include "stream/hcu_link.h"
 #include "stream/hcu_online_predict.h"
+#include "stream/hcu_online_pose.h"
 #include "stream/hcu_snapshot_bank.h"
 
 #include <string.h>
@@ -22,7 +32,7 @@ static int s_body_ready;
 static int s_tick_hook;
 static int s_paused;
 static hcu_link_control s_action;
-static uint32_t s_frames;
+static uint32_t s_local_world_serial;
 
 void hcu_online_set_paused(int paused)
 {
@@ -57,7 +67,7 @@ static struct object_datum *local_object(void)
 static void lock_local_damage(void)
 {
 	struct object_datum *object;
-	if (!hcu_chain_online || hcu_link_score_count() <= 0) return;
+	if (!hcu_chain_online) return;
 	object = local_object();
 	if (object)
 		object->object.damage_flags |= (1u << _object_cannot_take_damage_bit);
@@ -67,8 +77,43 @@ static void apply_tick(void)
 {
 	struct object_datum *object;
 	hcu_link_self self;
-	if (!hcu_chain_online || !hcu_link_latest_self(&self)) return;
+	const hcu_link_player_state *players;
+	uint32_t world_serial;
+	int player_count, i;
+	if (!hcu_chain_online) return;
 	object = local_object();
+	player_count = hcu_link_player_snapshot(&world_serial, &players);
+	if (object && world_serial && world_serial != s_local_world_serial) {
+		for (i = 0; i < player_count; ++i) {
+			if (!players[i].local) continue;
+			if (players[i].alive) {
+				object->object.position.x = players[i].x;
+				object->object.position.y = players[i].y;
+				object->object.position.z = players[i].z;
+				object->object.body_vitality = players[i].health;
+				object->object.shield_vitality = players[i].shields;
+			} else {
+				object->object.body_vitality = 0.f;
+				object->object.shield_vitality = 0.f;
+			}
+			s_local_world_serial = world_serial;
+			break;
+		}
+	}
+	if (!hcu_link_latest_self(&self)) return;
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	{
+		static unsigned ticks;
+		static int last_alive = -1;
+		if (self.alive != last_alive || (++ticks % 120u) == 0u) {
+			printf("HALO_PS2_PROBE tick n=%u alive=%d obj=%d pos=%.1f,%.1f,%.1f gt=%ld\n", ticks, (int)self.alive,
+				object ? 1 : 0, object ? (double)object->object.position.x : 0.0,
+				object ? (double)object->object.position.y : 0.0, object ? (double)object->object.position.z : 0.0,
+				(long)game_time_get());
+			last_alive = self.alive;
+		}
+	}
+	#endif
 	if (!s_body_ready) {
 		hcu_online_body_reset(&s_body);
 		s_body_ready = 1;
@@ -84,6 +129,14 @@ static void apply_tick(void)
 	hcu_online_body_record(&s_body, (uint32_t)game_time_get());
 	if (!self.alive) {
 		s_body.alive = 0;
+		s_body.snap = 1;
+		if (object) {
+			object->object.body_vitality = 0.f;
+			object->object.shield_vitality = 0.f;
+			object->object.translational_velocity.i = 0.f;
+			object->object.translational_velocity.j = 0.f;
+			object->object.translational_velocity.k = 0.f;
+		}
 		return;
 	}
 	hcu_online_body_correct(&s_body, &self);
@@ -107,49 +160,264 @@ void hcu_online_after_objects(void)
 }
 
 static unsigned s_remote_count;
+#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+static unsigned s_remote_probe_rows;
+#endif
 
 void hcu_online_note_remote_count(unsigned count)
 {
 	s_remote_count = count;
 }
 
+
+/* A tag's name hash (the host sends it for an object's definition: the console's tag table is not in the host's
+ * order). Case and the path separator do not count. */
+static unsigned long name_hash(const char *name)
+{
+	unsigned long crc = 0xFFFFFFFFul;
+	for (; name && *name; name++) {
+		unsigned char c = (unsigned char)*name;
+		int bit;
+		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+		if (c == '/') c = '\\';
+		crc ^= c;
+		for (bit = 0; bit < 8; bit++)
+			crc = (crc >> 1) ^ (0xEDB88320ul & (0ul - (crc & 1ul)));
+	}
+	return ~crc & 0xFFFFFFFFul;
+}
+
+/* The loaded object tag (biped, vehicle, weapon, equipment, projectile) with that name hash, NONE if the map has
+ * none. The table is made once per tag table. */
+#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+static unsigned s_world_probe_rows;
+#endif
+static long object_tag_by_hash(unsigned long hash)
+{
+	enum { TABLE_MAX = 192 };
+	static unsigned long table_hash[TABLE_MAX];
+	static long table_tag[TABLE_MAX];
+	static int table_count;
+	static char const *table_for_name;
+	static long table_for_first = -1;
+	static const long groups[5] = { 'bipd', 'vehi', 'weap', 'eqip', 'proj' };
+	int i;
+	if (!hash) return NONE;
+	/* The table is made again when the first biped tag is another tag (a map was loaded). */
+	{
+		struct hcu_tag_iterator probe;
+		long first;
+		tag_iterator_new(&probe, 'bipd');
+		first = tag_iterator_next(&probe);
+		if (first != table_for_first || (first != NONE && tag_get_name(first) != table_for_name)) {
+			int g;
+			table_count = 0;
+			table_for_first = first;
+			table_for_name = first != NONE ? tag_get_name(first) : (char const *)0;
+			for (g = 0; g < 5; ++g) {
+				struct hcu_tag_iterator it;
+				long tag;
+				tag_iterator_new(&it, groups[g]);
+				for (tag = tag_iterator_next(&it); tag != NONE && table_count < TABLE_MAX; tag = tag_iterator_next(&it)) {
+					char const *name = tag_get_name(tag);
+					if (!name) continue;
+					table_hash[table_count] = name_hash(name);
+					table_tag[table_count] = tag;
+					++table_count;
+				}
+			}
+		}
+	}
+	for (i = 0; i < table_count; ++i)
+		if (table_hash[i] == hash) return table_tag[i];
+	return NONE;
+}
+
 void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 {
-	int listed = hcu_link_score_count();
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	{
+		static unsigned calls;
+		if ((++calls % 30u) == 0u) printf("HALO_PS2_PROBE publish calls=%u\n", calls);
+	}
+	#endif
+	const hcu_link_player_state *players;
+	const hcu_link_world_object *world_objects;
+	const halo_ps2_frame_object *template;
+	uint32_t serial, object_serial;
+	int listed = hcu_link_player_snapshot(&serial, &players);
+	int world_count = hcu_link_world_snapshot(&object_serial, &world_objects);
 	int i;
 	unsigned accepted = 0;
-	if (!hcu_chain_online || !snapshot || listed <= 0) return;
-	for (i = 0; i < listed && accepted < HCU_ONLINE_DRAW_CAP; ++i) {
-		char name[32];
-		int score = 0, local = 0, slot = -1;
-		float x = 0.f, y = 0.f, z = 0.f;
+	unsigned source;
+	unsigned base_object_count;
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	if (listed > 0 && s_remote_probe_rows < 5u)
+		printf("HALO_PS2_PROBE world-in listed=%d serial=%u online=%d views=%u objects=%u refs=%u failed=%d\n",
+			listed, serial, hcu_chain_online, snapshot ? snapshot->view_count : 0u,
+			snapshot ? snapshot->object_count : 0u,
+			snapshot ? snapshot->view_ref_count : 0u, hcu_link_net_failed());
+	#endif
+	if (!hcu_chain_online || !snapshot ||
+		snapshot->view_count != 1 || hcu_link_net_failed()) return;
+	(void)serial;
+	(void)object_serial;
+	base_object_count = snapshot->object_count;
+	source = snapshot->views[0].unit_object;
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	if (s_remote_probe_rows < 5u)
+		printf("HALO_PS2_PROBE world-source slot=%u type=%d resource=%u resource-count=%u\n",
+			source, source < snapshot->object_count ? snapshot->objects[source].type : -1,
+			source < snapshot->object_count ? snapshot->objects[source].resource_slot : 0xffffu,
+			snapshot->resource_count);
+	#endif
+	template = NULL;
+	if (source < snapshot->object_count) {
+		const halo_ps2_frame_object *candidate = &snapshot->objects[source];
+		if (candidate->type == _object_type_biped &&
+			candidate->resource_slot < snapshot->resource_count)
+			template = candidate;
+	}
+	for (i = 0; template && i < listed; ++i) {
+		const hcu_link_player_state *remote = &players[i];
+		int slot = -1;
 		halo_ps2_frame_object_id id;
 		halo_ps2_frame_object *object;
-		if (!hcu_link_score_at(i, name, (int)sizeof name, &score, &local) || local)
-			continue;
-		if (!hcu_online_remote_accepted(accepted)) break;
-		if (!hcu_link_score_pose(i, &x, &y, &z)) continue;
-		(void)name;
-		(void)score;
-		id.index = 0x4000u + accepted;
-		id.generation = 1;
-		if (hcu_snapshot_bank_intern_object(snapshot, id, &slot) != 0) return;
-		if (slot < 0 || (unsigned)slot >= HALO_PS2_FRAME_MAX_OBJECTS) continue;
+		unsigned v;
+		unsigned bone;
+		uint16_t source_palette_first = template->palette_first;
+		uint16_t source_palette_count = template->palette_count;
+		float c, s;
+		if (!remote->alive || remote->local || remote->unit_id == 0xffffffffu) continue;
+		if (snapshot->object_count >= HALO_PS2_FRAME_MAX_OBJECTS ||
+			snapshot->view_ref_count + snapshot->view_count > HALO_PS2_FRAME_MAX_VIEW_REFS)
+			break;
+		if (source_palette_count &&
+			((unsigned)source_palette_first + source_palette_count > snapshot->palette_count ||
+			 (unsigned)snapshot->palette_count + source_palette_count > HALO_PS2_FRAME_MAX_PALETTE))
+			break;
+		if (!isfinite(template->world.scale) || template->world.scale == 0.f)
+			break;
+		id.index = 0x80000000u | (remote->unit_id & 0xffffu);
+		id.generation = remote->unit_id >> 16;
+		if (hcu_snapshot_bank_intern_object(snapshot, id, &slot) != 0 || slot < 0) break;
+		/* Never replace a local CE datum if a host identity hashes into the
+		 * local index namespace. */
+		if ((unsigned)slot < base_object_count) continue;
 		object = &snapshot->objects[slot];
+		/* The local map's live biped supplies a verified model and node pose.
+		 * The authoritative unit identity and transform come from OpenCE. */
+		*object = *template;
 		object->id = id;
-		object->type = 0;
-		object->resource_slot = 0xffffu;
-		object->world.scale = 1.f;
-		object->world.forward[0] = 1.f;
+		object->flags &= (uint16_t)~HALO_PS2_FRAME_OBJECT_INVISIBLE;
+		object->attachment_count = 0;
+		object->attachment_first = 0;
+		object->world.position[0] = remote->x;
+		object->world.position[1] = remote->y;
+		object->world.position[2] = remote->z;
+		c = cosf(remote->yaw); s = sinf(remote->yaw);
+		object->world.forward[0] = c; object->world.forward[1] = s;
+		object->world.left[0] = -s; object->world.left[1] = c;
+		object->world.forward[2] = 0.f; object->world.left[2] = 0.f;
+		object->world.up[0] = 0.f; object->world.up[1] = 0.f;
 		object->world.up[2] = 1.f;
-		object->world.left[1] = 1.f;
-		object->world.position[0] = x;
-		object->world.position[1] = y;
-		object->world.position[2] = z;
-		object->render_radius = 0.6f;
+		if (source_palette_count) {
+			object->palette_first = snapshot->palette_count;
+			for (bone = 0; bone < source_palette_count; ++bone)
+				hcu_online_relocate_pose(&template->world, &object->world,
+					&snapshot->palette[source_palette_first + bone],
+					&snapshot->palette[object->palette_first + bone]);
+			snapshot->palette_count = (uint16_t)(snapshot->palette_count + source_palette_count);
+		}
+		for (v = 0; v < snapshot->view_count; ++v) {
+			snapshot->view_refs[snapshot->view_ref_count++] = (uint16_t)slot;
+			snapshot->views[v].view_ref_count++;
+		}
 		accepted++;
 	}
+	/* Mirror the authoritative native object table into the normal C3 frame
+	 * snapshot. Model tags are resolved locally from this map's object
+	 * definitions; network identities never become resource IDs. */
+	if (world_count > 0 && object_serial) {
+		for (i = 0; i < world_count; ++i) {
+			const hcu_link_world_object *remote = &world_objects[i];
+			struct object_definition *definition;
+			uint32_t model_id;
+			uint16_t resource = HALO_PS2_FRAME_NONE_U16;
+			int slot = -1, duplicate_player = 0;
+			unsigned r, v;
+			halo_ps2_frame_object *object;
+			halo_ps2_frame_object_id id;
+			float c, sn, scale = remote->scale;
+			if (remote->type == _object_type_biped) {
+				int p;
+				for (p = 0; p < listed; ++p)
+					if (players[p].unit_id == remote->id) { duplicate_player = 1; break; }
+				if (duplicate_player) continue;
+			}
+			if (snapshot->object_count >= HALO_PS2_FRAME_MAX_OBJECTS ||
+				snapshot->view_ref_count + snapshot->view_count > HALO_PS2_FRAME_MAX_VIEW_REFS)
+				break;
+			/* remote->definition is a hash of the host's tag name: the console's tag table is not in the host's order. */
+			{
+				long tag = object_tag_by_hash((unsigned long)remote->definition);
+				#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+				if (s_world_probe_rows < 40u) {
+					s_world_probe_rows++;
+					printf("HALO_PS2_PROBE world-obj i=%d id=%u type=%u hash=%08x tag=%ld pos=%.1f,%.1f,%.1f\n",
+						i, remote->id, (unsigned)remote->type, (unsigned)remote->definition, tag,
+						(double)remote->x, (double)remote->y, (double)remote->z);
+				}
+				#endif
+				if (tag == NONE) continue;
+				definition = object_definition_get(tag);
+			}
+			if (!definition || definition->object.model.index == NONE) continue;
+			model_id = (uint32_t)definition->object.model.index;
+			for (r = 0; r < snapshot->resource_count; ++r)
+				if (snapshot->resources[r].id == model_id) { resource = (uint16_t)r; break; }
+			if (resource == HALO_PS2_FRAME_NONE_U16) {
+				if (snapshot->resource_count >= HALO_PS2_FRAME_MAX_RESOURCES) continue;
+				resource = snapshot->resource_count++;
+				snapshot->resources[resource].id = model_id;
+				snapshot->resources[resource].generation = snapshot->map_generation;
+			}
+			id.index = 0x40000000u | (remote->id & 0x3fffffffu);
+			id.generation = remote->generation;
+			if (hcu_snapshot_bank_intern_object(snapshot, id, &slot) != 0 || slot < 0) continue;
+			if ((unsigned)slot < base_object_count) continue;
+			object = &snapshot->objects[slot];
+			memset(object, 0, sizeof *object);
+			object->id = id;
+			object->definition_index = remote->definition;
+			object->type = (int16_t)remote->type;
+			object->flags = (uint16_t)remote->flags;
+			object->resource_slot = resource;
+			/* The host has no bounds field and this may be a larger model than
+			 * the local biped. Zero disables sphere culling for unknown bounds. */
+			object->render_radius = 0.f;
+			c = cosf(remote->yaw); sn = sinf(remote->yaw);
+			object->world.position[0] = remote->x;
+			object->world.position[1] = remote->y;
+			object->world.position[2] = remote->z;
+			object->world.forward[0] = c * scale; object->world.forward[1] = sn * scale;
+			object->world.left[0] = -sn * scale; object->world.left[1] = c * scale;
+			object->world.up[2] = scale;
+			if (remote->health <= 0.f && remote->type == _object_type_biped)
+				object->flags |= HALO_PS2_FRAME_OBJECT_INVISIBLE;
+			for (v = 0; v < snapshot->view_count; ++v) {
+				snapshot->view_refs[snapshot->view_ref_count++] = (uint16_t)slot;
+				snapshot->views[v].view_ref_count++;
+			}
+			accepted++;
+		}
+	}
 	s_remote_count = accepted;
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	if (s_remote_probe_rows++ < 5u)
+		printf("HALO_PS2_PROBE world-out accepted=%u objects=%u refs=%u\n",
+			accepted, snapshot->object_count, snapshot->view_ref_count);
+	#endif
 }
 
 void hcu_online_service_frame(void)
@@ -158,7 +426,6 @@ void hcu_online_service_frame(void)
 	hcu_link_net_pump();
 	if (!s_tick_hook) apply_tick();
 	s_tick_hook = 0;
-	if (!s_paused) hcu_link_queue_input(++s_frames);
 	lock_local_damage();
 	hcu_link_net_pump();
 }

@@ -30,6 +30,10 @@ static int test_games_kinds(void)
 	n = hcu_link_parse_games(payload, at, games, 4);
 	if (n != 1 || games[0].kind != HCU_LINK_KIND_CHUPA) return 3;
 	if (strcmp(hcu_link_kind_label(games[0].kind), "CHUPA") != 0) return 4;
+	payload[at++] = 2; /* native Slayer engine */
+	payload[at++] = 1; /* teams enabled */
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || games[0].engine != 2 || !games[0].teams) return 5;
 	return 0;
 }
 
@@ -146,6 +150,48 @@ static int test_scores_and_resume(void)
 	return 0;
 }
 
+static int test_authoritative_player_snapshot(void)
+{
+	uint8_t payload[5 + 2 * 36] = {0};
+	const hcu_link_player_state *players = NULL;
+	uint32_t serial = 0;
+	payload[3] = 1;
+	payload[4] = 2;
+	payload[5] = 0x11;
+	payload[9] = 3; /* alive and local */
+	payload[40] = 1; /* stable player datum ID */
+	payload[41] = 0x22;
+	payload[45] = 1; /* alive remote unit */
+	payload[76] = 2;
+	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload)) return 50;
+	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1 ||
+		players[0].unit_id != 0x11000000u || !players[0].local ||
+		players[1].unit_id != 0x22000000u || players[1].local ||
+		players[0].player_id != 1 || players[1].player_id != 2) return 51;
+	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload - 1)) return 52;
+	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1) return 53;
+	payload[3] = 2;
+	payload[41] = 0x11; /* duplicate live object ID */
+	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload)) return 54;
+	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1) return 55;
+	payload[3] = 3;
+	payload[41] = payload[42] = payload[43] = payload[44] = 0xff;
+	payload[45] = 0; /* dead: player identity remains, unit is gone */
+	hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload);
+	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 3 ||
+		players[1].alive || players[1].player_id != 2) return 57;
+	payload[3] = 4;
+	payload[41] = 0x33; payload[42] = payload[43] = payload[44] = 0;
+	payload[45] = 1; /* respawned as a new unit */
+	hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload);
+	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 4 ||
+		!players[1].alive || players[1].unit_id != 0x33000000u ||
+		players[1].player_id != 2) return 58;
+	hcu_link_reset();
+	if (hcu_link_player_snapshot(&serial, &players) != 0) return 56;
+	return 0;
+}
+
 int main(void)
 {
 	int code;
@@ -154,6 +200,7 @@ int main(void)
 	if ((code = test_control_and_frame())) return fail(code);
 	if ((code = test_correction())) return fail(code);
 	if ((code = test_scores_and_resume())) return fail(code);
+	if ((code = test_authoritative_player_snapshot())) return fail(code);
 	printf("link-ok\n");
 	return 0;
 }

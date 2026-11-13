@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #define HCU_LINK_SCORE_MAX 16
 
@@ -21,9 +22,16 @@ static enum hcu_link_state s_state = HCU_LINK_IDLE;
 static char s_status[96];
 static hcu_link_game s_games[HCU_LINK_GAMES_MAX];
 static int s_game_count;
+static hcu_link_player_state s_players[HCU_LINK_PLAYERS_MAX];
+static int s_player_count;
+static uint32_t s_player_serial;
+static hcu_link_world_object s_world_objects[HCU_LINK_WORLD_OBJECTS_MAX];
+static int s_world_object_count;
+static uint32_t s_world_object_serial;
 static int s_load_pending;
 static char s_load_map[32];
 static char s_load_mode[24];
+static unsigned s_load_engine;
 static char s_load_token[40];
 static char s_resume[40];
 static int s_load_teams, s_load_team;
@@ -319,6 +327,10 @@ int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, in
 		uint8_t kind = payload[at];
 		out[i].kind = kind <= HCU_LINK_KIND_EITHER ? kind : HCU_LINK_KIND_UNKNOWN;
 	}
+	for (i = 0; i < count && at < len; ++i, ++at)
+		out[i].engine = payload[at];
+	for (i = 0; i < count && at < len; ++i, ++at)
+		out[i].teams = payload[at] ? 1u : 0u;
 	return count;
 }
 
@@ -335,14 +347,17 @@ int hcu_link_parse_load(const uint8_t *payload, int len, char *map, int map_cap,
 	if (team) *team = payload[at + 1];
 	at += 2;
 	if (token && token_cap > 0) token[0] = '\0';
+	s_load_engine = 0;
 	if (at < len) {
 		char tok[40];
 		if (rd_str(payload + at, len - at, &used, tok, (int)sizeof tok, 1)) return -1;
+		at += used;
 		if (token && token_cap > 0) {
 			strncpy(token, tok, (size_t)token_cap - 1);
 			token[token_cap - 1] = '\0';
 		}
 	}
+	if (at < len) s_load_engine = payload[at];
 	return 0;
 }
 
@@ -447,6 +462,28 @@ int hcu_link_parse_self(const uint8_t *payload, int len, hcu_link_self *self,
 	return 0;
 }
 
+/* Fixed-size state of the companion's admitted OpenCE player. */
+static int parse_companion_self(const uint8_t *payload, int len, hcu_link_self *self)
+{
+	float values[10];
+	int i;
+	if (!payload || len != 45 || !self || (payload[4] & ~3u)) return -1;
+	for (i = 0; i < 10; ++i) {
+		values[i] = rd_f32(payload + 5 + i * 4);
+		if (!isfinite(values[i])) return -1;
+	}
+	if (values[8] < 0.f || values[9] < 0.f) return -1;
+	memset(self, 0, sizeof *self);
+	self->applied_tick = rd_u32(payload);
+	self->alive = (payload[4] & 1) != 0;
+	self->in_vehicle = (payload[4] & 2) != 0;
+	self->x = values[0]; self->y = values[1]; self->z = values[2];
+	self->vx = values[3]; self->vy = values[4]; self->vz = values[5];
+	self->yaw = values[6]; self->pitch = values[7];
+	self->health = values[8]; self->shields = values[9];
+	return 0;
+}
+
 void hcu_link_reset(void)
 {
 	char resume[sizeof s_resume];
@@ -454,8 +491,13 @@ void hcu_link_reset(void)
 	s_state = HCU_LINK_IDLE;
 	s_status[0] = '\0';
 	s_game_count = 0;
+	s_player_count = 0;
+	s_player_serial = 0;
+	s_world_object_count = 0;
+	s_world_object_serial = 0;
 	s_load_pending = 0;
 	s_load_mode[0] = '\0';
+	s_load_engine = 0;
 	s_load_token[0] = '\0';
 	s_score_count = 0;
 	s_scores_valid = 0;
@@ -466,6 +508,8 @@ void hcu_link_reset(void)
 	s_out_head = s_out_tail = s_out_count = 0;
 	memset(&s_self, 0, sizeof s_self);
 	memset(s_scores, 0, sizeof s_scores);
+	memset(s_players, 0, sizeof s_players);
+	memset(s_world_objects, 0, sizeof s_world_objects);
 	memcpy(s_resume, resume, sizeof s_resume);
 }
 
@@ -516,6 +560,7 @@ int hcu_link_take_load(char *map, int map_cap, int *teams, int *team)
 const char *hcu_link_load_mode(void) { return s_load_mode; }
 
 const char *hcu_link_load_token(void) { return s_load_token; }
+unsigned hcu_link_load_engine(void) { return s_load_engine; }
 
 int hcu_link_score_count(void)
 {
@@ -554,6 +599,95 @@ int hcu_link_latest_self(hcu_link_self *self)
 
 int hcu_link_in_lobby(void) { return s_lobby; }
 
+int hcu_link_player_snapshot(uint32_t *serial, const hcu_link_player_state **players)
+{
+	if (serial) *serial = s_player_serial;
+	if (players) *players = s_players;
+	return s_player_count;
+}
+
+int hcu_link_world_snapshot(uint32_t *serial, const hcu_link_world_object **objects)
+{
+	if (serial) *serial = s_world_object_serial;
+	if (objects) *objects = s_world_objects;
+	return s_world_object_count;
+}
+
+static int ingest_world_objects(const uint8_t *payload, int len)
+{
+	hcu_link_world_object next[HCU_LINK_WORLD_OBJECTS_MAX];
+	uint32_t serial;
+	int count, i, at = 5;
+	if (!payload || len < 5) return -1;
+	serial = rd_u32(payload);
+	count = payload[4];
+	/* Record: identity, definition, type/flags and seven finite floats. */
+	if (count > HCU_LINK_WORLD_OBJECTS_MAX || len != 5 + count * 44 ||
+		(s_world_object_serial && (int32_t)(serial - s_world_object_serial) <= 0)) return -1;
+	memset(next, 0, sizeof next);
+	for (i = 0; i < count; ++i, at += 44) {
+		int j;
+		next[i].id = rd_u32(payload + at);
+		next[i].generation = rd_u32(payload + at + 4);
+		next[i].definition = rd_u32(payload + at + 8);
+		next[i].type = rd_u16(payload + at + 12);
+		next[i].flags = rd_u16(payload + at + 14);
+		next[i].x = rd_f32(payload + at + 16);
+		next[i].y = rd_f32(payload + at + 20);
+		next[i].z = rd_f32(payload + at + 24);
+		next[i].yaw = rd_f32(payload + at + 28);
+		next[i].scale = rd_f32(payload + at + 32);
+		next[i].health = rd_f32(payload + at + 36);
+		next[i].shields = rd_f32(payload + at + 40);
+		if (next[i].id == 0xffffffffu || next[i].definition == 0xffffffffu ||
+			!isfinite(next[i].x) || !isfinite(next[i].y) || !isfinite(next[i].z) ||
+			!isfinite(next[i].yaw) || !isfinite(next[i].scale) || next[i].scale <= 0.f ||
+			!isfinite(next[i].health) || !isfinite(next[i].shields)) return -1;
+		for (j = 0; j < i; ++j)
+			if (next[i].id == next[j].id && next[i].generation == next[j].generation) return -1;
+	}
+	memcpy(s_world_objects, next, (size_t)count * sizeof next[0]);
+	s_world_object_count = count;
+	s_world_object_serial = serial;
+	return 0;
+}
+
+static int ingest_players(const uint8_t *payload, int len)
+{
+	hcu_link_player_state next[HCU_LINK_PLAYERS_MAX];
+	uint32_t serial;
+	int n, i, at = 5;
+	if (!payload || len < 5) return -1;
+	serial = rd_u32(payload);
+	n = payload[4];
+	if (n > HCU_LINK_PLAYERS_MAX || len != 5 + n * 36 ||
+		(s_player_serial && (int32_t)(serial - s_player_serial) <= 0)) return -1;
+	memset(next, 0, sizeof next);
+	for (i = 0; i < n; ++i, at += 36) {
+		int j;
+		next[i].player_id = rd_u32(payload + at + 32);
+		next[i].unit_id = rd_u32(payload + at);
+		next[i].alive = payload[at + 4] & 1u;
+		next[i].local = (payload[at + 4] >> 1) & 1u;
+		next[i].team = payload[at + 5];
+		next[i].x = rd_f32(payload + at + 8);
+		next[i].y = rd_f32(payload + at + 12);
+		next[i].z = rd_f32(payload + at + 16);
+		next[i].yaw = rd_f32(payload + at + 20);
+		next[i].health = rd_f32(payload + at + 24);
+		next[i].shields = rd_f32(payload + at + 28);
+		if (!isfinite(next[i].x) || !isfinite(next[i].y) || !isfinite(next[i].z) ||
+			!isfinite(next[i].yaw) || !isfinite(next[i].health) || !isfinite(next[i].shields)) return -1;
+		for (j = 0; j < i; ++j)
+			if ((next[i].player_id && next[i].player_id == next[j].player_id) ||
+				(next[i].unit_id == next[j].unit_id && next[i].alive)) return -1;
+	}
+	memcpy(s_players, next, (size_t)n * sizeof next[0]);
+	s_player_count = n;
+	s_player_serial = serial;
+	return 0;
+}
+
 int hcu_link_ingest(int type, const uint8_t *payload, int len)
 {
 	if (s_state == HCU_LINK_IDLE) s_state = HCU_LINK_WAITING;
@@ -579,8 +713,10 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 				s_games[i].id, s_games[i].name, s_games[i].map, s_games[i].game_type,
 				s_games[i].players, s_games[i].most);
 	} else if (type == HCU_LINK_LOAD) {
+		s_load_pending = 0;
 		s_load_token[0] = '\0';
 		s_load_mode[0] = '\0';
+		s_load_engine = 0;
 		if (hcu_link_parse_load(payload, len, s_load_map, (int)sizeof s_load_map,
 			&s_load_teams, &s_load_team, s_load_token, (int)sizeof s_load_token) == 0)
 			s_load_pending = 1;
@@ -595,6 +731,13 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 			s_self = self;
 			s_self_valid = 1;
 		}
+	} else if (type == HCU_LINK_SELF) {
+		hcu_link_self self;
+		if (parse_companion_self(payload, len, &self) == 0) {
+			self.serial = s_self.serial + 1u;
+			s_self = self;
+			s_self_valid = 1;
+		}
 	} else if (type == HCU_LINK_ENDED) {
 		s_load_pending = 0;
 		s_lobby = 0;
@@ -603,6 +746,10 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 	} else if (type == HCU_LINK_SCORES && payload && len >= 1) {
 		if (parse_scores(payload, len) != 0 && len == 1)
 			s_lobby = (payload[0] & 4) != 0 && (payload[0] & 2) == 0;
+	} else if (type == HCU_LINK_OBJECTS) {
+		(void)ingest_players(payload, len);
+	} else if (type == HCU_LINK_WORLD_OBJECTS) {
+		(void)ingest_world_objects(payload, len);
 	}
 	return 0;
 }
@@ -645,6 +792,7 @@ void hcu_link_queue_input(uint32_t frame)
 void hcu_link_queue_control(const hcu_link_control *c)
 {
 	uint8_t payload[32];
+	int tail, n;
 	if (!c) return;
 	memset(payload, 0, sizeof payload);
 	wr_u32(payload, c->tick);
@@ -658,6 +806,18 @@ void hcu_link_queue_control(const hcu_link_control *c)
 	payload[29] = (uint8_t)c->weapon;
 	payload[30] = (uint8_t)c->grenade;
 	payload[31] = (uint8_t)c->zoom;
+	/* Only the latest unsent pad state matters. Keep the reliable HELLO,
+	 * LIST, JOIN and LEAVE packets ahead of it when the socket backs up. */
+	if (s_out_count > 0) {
+		tail = (s_out_tail + 7) & 7;
+		if (s_out[tail][3] == HCU_LINK_CONTROL) {
+			uint16_t seq = rd_u16(s_out[tail] + 6);
+			n = hcu_link_encode(s_out[tail], HCU_LINK_PACKET_MAX,
+				HCU_LINK_CONTROL, payload, 32, seq);
+			if (n > 0) s_out_len[tail] = n;
+			return;
+		}
+	}
 	queue_encoded(HCU_LINK_CONTROL, payload, 32);
 }
 

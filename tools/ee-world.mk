@@ -323,7 +323,7 @@ $(WORLD_OUTPUT)/stream/hcu_online_predict.o: src/stream/hcu_online_predict.c src
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
-$(WORLD_OUTPUT)/stream/hcu_online_runtime.o: src/stream/hcu_online_runtime.c src/stream/hcu_link.h src/stream/hcu_online_predict.h
+$(WORLD_OUTPUT)/stream/hcu_online_runtime.o: src/stream/hcu_online_runtime.c src/stream/hcu_link.h src/stream/hcu_online_predict.h src/stream/hcu_online_pose.h
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc \
 		-fms-extensions -fshort-wchar \
@@ -618,6 +618,10 @@ HCU_C3_TELEMETRY ?= 0
 HCU_C3_TIMING ?= 0
 HCU_C3_LAG_TRACE ?= 0
 HCU_C3_SESSION_TRACE ?= 0
+HCU_ONLINE_WORLD_PROBE ?= 0
+ifeq ($(HCU_ONLINE_WORLD_PROBE),1)
+EE_CFLAGS += -DHCU_ONLINE_WORLD_PROBE=1
+endif
 HCU_C3_PERF_PROBE ?= 0
 HCU_C3_PHASE_PROBE ?= 0
 HCU_C3_BITMAP_DEFER_PROBE ?= 0
