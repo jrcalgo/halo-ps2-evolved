@@ -1,0 +1,82 @@
+From 50bf0f8b40e235e5415beeaf5b64caa373c5c3c4 Mon Sep 17 00:00:00 2001
+From: jrcalgo <noreply@localhost>
+Date: Fri, 13 Nov 2026 18:26:40 -0500
+Subject: [PATCH] Offer empty dedicated and master-listed servers to the
+ console, with their slots counted as its 16
+
+---
+ port/linux/game/ps2_link_host.c | 38 +++++++++++++++++++++------------
+ 1 file changed, 24 insertions(+), 14 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 22be5f1a..ebe1673f 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -220,6 +220,26 @@ static int mode_supported(int engine, int has_teams, int *teams)
+ 	return engine >= game_engine_ctf && engine <= game_engine_race;
+ }
+ 
++/* No player limit here: a dedicated or master-listed server reports 0 players while it waits for the first one, and
++ * OpenCE games hold up to 128. The list shows the host's own counts; the console's streams (players, scores) carry
++ * the first 16 players. */
++static unsigned char row_most(const struct p2p_listing *game)
++{
++	return game->maximum_player_count > 255 ? 255 : (unsigned char)game->maximum_player_count;
++}
++
++static const char *not_offered(const struct p2p_listing *game)
++{
++	int empty_ok = game->dedicated || game->master;
++	if (!game->open) return "closed";
++	if (game->failed) return "a join failed this run";
++	if (!game->invite[0]) return "no invite";
++	if (game->player_count == 0 && !empty_ok) return "no players reported";
++	if (game->maximum_player_count == 0) return "no slots reported";
++	if (game->player_count >= row_most(game)) return "full";
++	return NULL;
++}
++
+ static void refresh_rows(void)
+ {
+ 	struct p2p_listing listed[256];
+@@ -246,17 +266,10 @@ static void refresh_rows(void)
+ 				listed[i].name, map, mode, listed[i].has_teams);
+ 			continue;
+ 		}
+-		if (!listed[i].open || listed[i].failed || !listed[i].invite[0] ||
+-			listed[i].player_count == 0 || listed[i].player_count > 16 ||
+-			listed[i].maximum_player_count == 0 ||
+-			listed[i].maximum_player_count > 16 ||
+-			listed[i].player_count >= listed[i].maximum_player_count) {
++		if (not_offered(&listed[i])) {
+ 			if (!s_quiet_refresh)
+ 				platform_log("OpenCE link: not offered %s map=%s mode=%s %u/%u: %s", listed[i].name, map, mode,
+-					listed[i].player_count, listed[i].maximum_player_count,
+-					!listed[i].open ? "closed" : listed[i].failed ? "a join failed this run" :
+-					!listed[i].invite[0] ? "no invite" : listed[i].player_count == 0 ? "no players reported" :
+-					listed[i].player_count >= listed[i].maximum_player_count ? "full" : "player counts out of range");
++					listed[i].player_count, listed[i].maximum_player_count, not_offered(&listed[i]));
+ 			continue;
+ 		}
+ 		id = crc32_identifier(listed[i].identifier);
+@@ -267,7 +280,7 @@ static void refresh_rows(void)
+ 		snprintf(s_rows[kept].map, sizeof s_rows[kept].map, "%s", map);
+ 		snprintf(s_rows[kept].mode, sizeof s_rows[kept].mode, "%s", mode);
+ 		s_rows[kept].players = listed[i].player_count;
+-		s_rows[kept].most = listed[i].maximum_player_count;
++		s_rows[kept].most = row_most(&listed[i]);
+ 		s_rows[kept].teams = (unsigned char)teams;
+ 		s_rows[kept].engine = listed[i].engine_type;
+ 		s_rows[kept].ping = listed[i].ping;
+@@ -835,10 +848,7 @@ static void begin_join(struct ps2_row *row)
+ 			current[i].open && !current[i].failed && current[i].invite[0] &&
+ 			current[i].has_teams == row->teams &&
+ 			current[i].engine_type == row->engine &&
+-			current[i].player_count > 0 && current[i].player_count <= 16 &&
+-			current[i].maximum_player_count > 0 &&
+-			current[i].maximum_player_count <= 16 &&
+-			current[i].player_count < current[i].maximum_player_count;
++			!not_offered(&current[i]);
+ 		if (valid) snprintf(row->invite, sizeof row->invite, "%s", current[i].invite);
+ 		break;
+ 	}

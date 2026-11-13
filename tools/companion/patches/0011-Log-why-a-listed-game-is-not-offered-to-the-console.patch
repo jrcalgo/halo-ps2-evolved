@@ -1,0 +1,30 @@
+From 48413ae7e4ca9076bc1f684eec2be664ad9da10d Mon Sep 17 00:00:00 2001
+From: companion-build <build@localhost>
+Date: Fri, 13 Nov 2026 18:22:47 -0500
+Subject: [PATCH] Log why a listed game is not offered to the console
+
+---
+ port/linux/game/ps2_link_host.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index abbe1af2..22be5f1a 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -250,8 +250,15 @@ static void refresh_rows(void)
+ 			listed[i].player_count == 0 || listed[i].player_count > 16 ||
+ 			listed[i].maximum_player_count == 0 ||
+ 			listed[i].maximum_player_count > 16 ||
+-			listed[i].player_count >= listed[i].maximum_player_count)
++			listed[i].player_count >= listed[i].maximum_player_count) {
++			if (!s_quiet_refresh)
++				platform_log("OpenCE link: not offered %s map=%s mode=%s %u/%u: %s", listed[i].name, map, mode,
++					listed[i].player_count, listed[i].maximum_player_count,
++					!listed[i].open ? "closed" : listed[i].failed ? "a join failed this run" :
++					!listed[i].invite[0] ? "no invite" : listed[i].player_count == 0 ? "no players reported" :
++					listed[i].player_count >= listed[i].maximum_player_count ? "full" : "player counts out of range");
+ 			continue;
++		}
+ 		id = crc32_identifier(listed[i].identifier);
+ 		memset(&s_rows[kept], 0, sizeof s_rows[kept]);
+ 		s_rows[kept].id = id;
