@@ -2145,11 +2145,23 @@ int hcu_c3_bitmap_map_bind(void)
 		const hcu_asset_profile_view *profile, void *staging, uint32_t staging_bytes);
 	hcu_render_objects_set_fx_bindings(s_c3_bitmap_metadata.bitmap_bindings, s_c3_bitmap_metadata.bitmap_count,
 		&s_map_service.profile_view, staging, staging_bytes);
-	/* Verified FX source chunks live in the top 1.5 MiB of the uncommitted EE reserve (the static budget has no
-	 * room): the boot checks keep the boot backing below HCU_RESERVE_START and the stack above HCU_RESERVE_END. */
+	/* Verified FX source chunks live in the top of the uncommitted EE reserve (the static budget has no room): the
+	 * boot checks keep the boot backing below HCU_RESERVE_START and the stack above HCU_RESERVE_END. The pool is
+	 * at most 1.5 MiB and never starts below the reserve: with the online link region the reserve is only about
+	 * 440 KiB, and a fixed 1.5 MiB pool from the top ran over the audio, frame scratch and online link arenas,
+	 * whose memory the first FX cache fills past the reserve overwrote (netman's frame ring, stopping the console
+	 * in NETMAN_TxThread). */
 	{
 		void hcu_render_objects_set_fx_source_pool(void *base, uint32_t bytes);
-		hcu_render_objects_set_fx_source_pool((void *)(uintptr_t)(HCU_RESERVE_END - 0x180000u), 0x180000u);
+		uint32_t pool_start = (HCU_RESERVE_START + 63u) & ~63u;
+		uint32_t pool_bytes = HCU_RESERVE_END > pool_start ? HCU_RESERVE_END - pool_start : 0u;
+		if (pool_bytes > 0x180000u) pool_bytes = 0x180000u;
+		pool_bytes &= ~63u;
+		if (pool_bytes < 65536u) {
+			hcu_render_objects_set_fx_source_pool(NULL, 0u);
+		} else {
+			hcu_render_objects_set_fx_source_pool((void *)(uintptr_t)(HCU_RESERVE_END - pool_bytes), pool_bytes);
+		}
 	}
 #endif
 	/* C3:fx end */
