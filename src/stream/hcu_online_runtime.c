@@ -540,6 +540,14 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 						(double)remote->x, (double)remote->y, (double)remote->z);
 				}
 				#endif
+				#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+				if (remote->type == _object_type_projectile) {
+					static unsigned seen;
+					if (seen++ < 40u)
+						printf("HALO_PS2_PROBE proj-in id=%u hash=%08x tag=%ld model=%ld\n", remote->id, (unsigned)remote->definition, tag,
+							tag == NONE ? -2L : (long)object_definition_get(tag)->object.model.index);
+				}
+				#endif
 				if (tag == NONE) continue;
 				definition = object_definition_get(tag);
 			}
@@ -584,6 +592,16 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 				snapshot->views[v].view_ref_count++;
 			}
 			accepted++;
+			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+			if (remote->type == _object_type_projectile && snapshot->view_count) {
+				static unsigned shown;
+				float dx = remote->x - snapshot->views[0].camera.position[0], dy = remote->y - snapshot->views[0].camera.position[1],
+					dz = remote->z - snapshot->views[0].camera.position[2];
+				if (shown++ < 400u)
+					printf("HALO_PS2_PROBE projectile id=%u hash=%08x dist=%.1f res=%u\n", remote->id, (unsigned)remote->definition,
+						(double)sqrtf(dx * dx + dy * dy + dz * dz), (unsigned)resource);
+			}
+			#endif
 		}
 	}
 	s_remote_count = accepted;
