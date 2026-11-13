@@ -133,6 +133,33 @@ static uint8_t hcu_render_object_camo(const halo_ps2_frame_snapshot *snap, uint3
 	return 0;
 }
 
+#ifdef HCU_RENDER_OBJECTS_EE
+/* Hyper-stealth blend, same parent inheritance as the cloak level. */
+static uint8_t hcu_render_object_camo_super(const halo_ps2_frame_snapshot *snap, uint32_t index)
+{
+	const halo_ps2_frame_object *object;
+	uint32_t i;
+	if (!snap || index >= snap->object_count) return 0;
+	object = &snap->objects[index];
+	if (object->reserved_camo) return object->reserved_camo;
+	if (object->attachment_first > snap->attachment_count ||
+		object->attachment_count > snap->attachment_count - object->attachment_first) return 0;
+	for (i = object->attachment_first; i < (uint32_t)object->attachment_first + object->attachment_count; ++i) {
+		const halo_ps2_frame_attachment *a = &snap->attachments[i];
+		if (a->kind == HALO_PS2_FRAME_ATTACHMENT_PARENT_LINK && a->child_object == index &&
+			a->parent_object < snap->object_count) return snap->objects[a->parent_object].reserved_camo;
+	}
+	return 0;
+}
+
+/* The armour colour (RGB565) of a biped; 0 = untinted. */
+static uint16_t hcu_render_object_armor_tint(const halo_ps2_frame_snapshot *snap, uint32_t index)
+{
+	if (!snap || index >= snap->object_count) return 0;
+	return snap->objects[index].type == HCU_OBJECTS_TYPE_BIPED ? snap->objects[index].armor_rgb565 : 0u;
+}
+#endif
+
 /* A weapon is loose only when the published parent-link inventory confirms it
  * has no parent. Other attachment kinds do not imply object parenting. */
 static int hcu_render_object_is_loose_weapon(const halo_ps2_frame_snapshot *snap, uint32_t index)
@@ -1729,6 +1756,14 @@ static int read_verified(const hcu_asset_profile_view *view, uint32_t id, uint32
 	if (read_cycles) *read_cycles = timer_cycles() - t;
 	t = timer_cycles();
 #endif
+	/* A package accepted by its directory CRC-32 was verified chunk by chunk at build time (hcu_asset_profile.h): hashing
+	 * the payload again on the EE costs about 18 ms per 48 KB and bought nothing. The SHA path stays for packages
+	 * without a registered CRC. */
+	if (hcu_asset_profile_fast_trusted() > 0) {
+		s_probe_load_bytes += size;
+		s_probe_load_cycles += timer_cycles() - probe_t0;
+		return 0;
+	}
 	sha256_init(&s);
 	sha256_update(&s, dst, size);
 	sha256_final(&s, digest);
@@ -1931,6 +1966,7 @@ static int job_pump(const hcu_asset_profile_view *view, const obj_slot *s, const
 	/* Rank 0 and 1 take two slice budgets in the one pump. Each read stays within one slice and
 	 * within the 64 KiB media staging limit. The SHA-256 context is updated once per byte. */
 	uint32_t slices = s_job.rank <= 1u ? 2u : 1u;
+	const int trusted = hcu_asset_profile_fast_trusted() > 0;   /* build-time verified: no payload SHA-256 (see read_verified) */
 	uint32_t budget = OBJ_LOAD_SLICE_BYTES * slices;
 #ifdef HCU_RENDER_OBJECTS_EE
 	uint32_t window = s_stage_bound ? (s_job.rank <= 1u ? OBJ_WINDOW_FAST : OBJ_WINDOW_SLOW) : 0u;
@@ -1955,7 +1991,7 @@ static int job_pump(const hcu_asset_profile_view *view, const obj_slot *s, const
 		uint8_t digest[32];
 		int bad = 0;
 		if (tex && !(e->texture_chunk && size)) { s_job.stage = 2u; break; }
-		if (!s_job.at) sha256_init(&s_job.sha);
+		if (!s_job.at && !trusted) sha256_init(&s_job.sha);
 		while (s_job.at < size) {
 			uint32_t n = size - s_job.at;
 			if (!budget) {
@@ -2027,14 +2063,14 @@ static int job_pump(const hcu_asset_profile_view *view, const obj_slot *s, const
 #endif
 			{
 				uint32_t probe_h0 = timer_cycles();
-				sha256_update(&s_job.sha, dst + s_job.at, n);
+				if (!trusted) sha256_update(&s_job.sha, dst + s_job.at, n);
 				s_probe_load_cycles += timer_cycles() - probe_h0;
 				s_probe_load_bytes += n;
 			}
 			s_job.at += n;
 			budget -= n;
 		}
-		if (!bad) {
+		if (!bad && !trusted) {
 			sha256_final(&s_job.sha, digest);
 			bad = memcmp(digest, want, 32) != 0;
 		}
@@ -2361,6 +2397,8 @@ static uint32_t floor_pool_bytes(void);
 /* One unloaded viewmodel per frame, at rank 0, without waiting for the rest of the visible set.
  * A rank 0-2 job already in flight is left alone. A rank-3 job is preempted between slices by
  * entry_request. Once resident, residency_frame keeps the slot at rank 0. */
+/* viewmodel slots whose world weapon lies within pickup range this frame (set in object_pass, read by fp_prewarm) */
+static uint8_t s_fp_intent[HCU_OBJECTS_MAX_MODELS];
 static void fp_prewarm(uint32_t frame)
 {
 	uint32_t i;
@@ -2378,8 +2416,11 @@ static void fp_prewarm(uint32_t frame)
 		if (s->loaded || s->refused || !s->entry || !path_is_fp_model(s->entry->path)) continue;
 		/* Prewarm only into free space and only while the pool is under half full: it must never evict, and it
 		 * must not crowd out the vehicles and scenery the visible set needs. A visible viewmodel is requested by
-		 * the need loop and is not limited by this. */
-		if (entry_need(s, &need) != 0 || s_res.pool_used - floor_pool_bytes() + need > s_res.pool_bytes / 2u || pool_find(need) < 0) continue;
+		 * the need loop and is not limited by this. The viewmodel of a weapon lying within pickup range (s_fp_intent)
+		 * is the exception to the half-full limit, never to the no-eviction one: it is read while the player walks up,
+		 * and only into a hole that fits it. */
+		if (entry_need(s, &need) != 0 || pool_find(need) < 0) continue;
+		if (!s_fp_intent[i] && s_res.pool_used - floor_pool_bytes() + need > s_res.pool_bytes / 2u) continue;
 		entry_request(s_profile, i, frame, 0u);
 		return;
 	}
@@ -2503,6 +2544,48 @@ static void floor_preload(void)
 	s_res.misses = 0u;
 }
 
+/* Pickup intent. A loose weapon within OBJ_PICKUP_INTENT_DIST of the camera is about to be picked up, and its first-person
+ * model (a 60-150 KB model and 100-200 KB texture read, 85 ms on its first frame) is not resident unless it was one of the
+ * few preloaded. The weapon's world model is weapons\\NAME\\NAME and its viewmodel weapons\\NAME\\fp\\fp; the viewmodel is
+ * requested while the player walks up, so the read happens before the pickup frame. */
+#define OBJ_PICKUP_INTENT_DIST 4.0f
+#define OBJ_FP_OF_UNKNOWN 0xFFFFu
+#define OBJ_FP_OF_NONE 0xFFFEu
+static uint16_t s_fp_of_world[HCU_OBJECTS_MAX_MODELS];
+static uint8_t s_fp_of_ready;
+static uint32_t fp_slot_of_world(uint32_t k)
+{
+	const char *wp;
+	char want[160];
+	size_t name_len;
+	const char *name_end;
+	uint32_t j;
+	if (!s_fp_of_ready) {
+		for (j = 0; j < HCU_OBJECTS_MAX_MODELS; j++) s_fp_of_world[j] = OBJ_FP_OF_UNKNOWN;
+		s_fp_of_ready = 1u;
+	}
+	if (k >= s_slot_count || k >= HCU_OBJECTS_MAX_MODELS) return OBJ_NONE;
+	if (s_fp_of_world[k] != OBJ_FP_OF_UNKNOWN) return s_fp_of_world[k] == OBJ_FP_OF_NONE ? OBJ_NONE : s_fp_of_world[k];
+	s_fp_of_world[k] = OBJ_FP_OF_NONE;
+	wp = s_slots[k].entry ? s_slots[k].entry->path : NULL;
+	if (!wp || strncmp(wp, "weapons\\", 8) != 0) return OBJ_NONE;
+	name_end = strchr(wp + 8, '\\');
+	if (!name_end) return OBJ_NONE;
+	name_len = (size_t)(name_end - (wp + 8));
+	if (name_len == 0u || name_len > 60u || strlen(name_end + 1) != name_len || memcmp(name_end + 1, wp + 8, name_len) != 0)
+		return OBJ_NONE;
+	memcpy(want, "weapons\\", 8);
+	memcpy(want + 8, wp + 8, name_len);
+	memcpy(want + 8 + name_len, "\\fp\\fp", 7);
+	want[8 + name_len + 6] = '\0';
+	for (j = 0; j < s_slot_count && j < HCU_OBJECTS_MAX_MODELS; j++)
+		if (s_slots[j].entry && s_slots[j].entry->path && strcmp(s_slots[j].entry->path, want) == 0) {
+			s_fp_of_world[k] = (uint16_t)j;
+			return j;
+		}
+	return OBJ_NONE;
+}
+
 /* Frame begin: every entry the snapshot's visible views reference is made resident before the views draw. */
 static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 	uint32_t layout_view_count, int32_t screen_w, int32_t screen_h, float display_aspect)
@@ -2521,6 +2604,7 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 	memset(need, 0, sizeof need);
 	memset(priority, 0xFF, sizeof priority);
 	memset(s_slot_app, 0, sizeof s_slot_app);
+	memset(s_fp_intent, 0, sizeof s_fp_intent);
 	for (v = 0; v < snap->view_count && v < HALO_PS2_FRAME_MAX_VIEWS; v++) {
 		const halo_ps2_frame_view *fv = &snap->views[v];
 		const hcu_render_objects_frustum *frustum = &s_view_frustums[v];
@@ -2564,6 +2648,10 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 					need[k] = 1;
 					if (rank < priority[k]) priority[k] = (uint8_t)rank;
 					if (app > s_slot_app[k]) s_slot_app[k] = app;
+					if (o->type == HCU_OBJECTS_TYPE_WEAPON && dist < OBJ_PICKUP_INTENT_DIST) {
+						const uint32_t fpk = fp_slot_of_world(k);
+						if (fpk != OBJ_NONE && fpk < HCU_OBJECTS_MAX_MODELS) s_fp_intent[fpk] = 1u;
+					}
 					break;
 				}
 		}
@@ -3840,9 +3928,12 @@ uint32_t g_hcu_obj_stall[16];
 #define OBJ_MAXREC(i, c) ((void)0)
 #endif
 
+extern volatile int g_debug_fx_mode; /* ps2_render.c fire-test switch */
 static void fx_pass(render_ctx_t *rc, int first_person_pass)
 {
 	uint32_t dbg_a = timer_cycles(), dbg_b = dbg_a, dbg_c;
+	if (g_debug_fx_mode == 1 || g_debug_fx_mode == 3)
+		return;
 	OBJ_STAGE(fxs_0);
 	const halo_ps2_snapshot_camera *cam;
 	float right[3], up[3];
@@ -3901,12 +3992,9 @@ static void fx_pass(render_ctx_t *rc, int first_person_pass)
 		if (qst < 0 || (s_fx[i].kind == HALO_PS2_FRAME_FX_DECAL &&
 			!(s_fx[i].flags & HALO_PS2_FRAME_FX_NATIVE_GEOMETRY)) ||
 			hcu_render_fx_flat_colour(s_fx[i].kind, rgba) != 0) {
-extern volatile int g_debug_fx_mode; /* ps2_render.c fire-test switch */
 			s_view_counters.effects_refused++;
 			continue;
 		}
-	if (g_debug_fx_mode == 1 || g_debug_fx_mode == 3)
-		return;
 		if (s_fx[i].kind == HALO_PS2_FRAME_FX_PARTICLE) fx_particle_colour(&s_fx[i], rgba);
 		if (s_fx[i].kind == HALO_PS2_FRAME_FX_DECAL) fx_decal_colour(&s_fx[i], rgba);
 		if (s_fx[i].kind == HALO_PS2_FRAME_FX_CONTRAIL) fx_contrail_colour(&s_fx[i], cam, rgba, rgba_end);
@@ -4305,6 +4393,7 @@ static void flashlight_pass(render_ctx_t *rc)
 		lit_tex[light_count] = textured && s_fx[i].resource_id != HCU_FX_BITMAP_NONE;
 		nv = flashlight_disc(rc, &s_fx[i], &g, lit_tex[light_count], NULL);
 		if (!nv) continue;
+		any_tex |= lit_tex[light_count];
 		which[light_count] = (uint16_t)i; counts[light_count] = nv; total += nv; light_count++;
 	}
 	if (!total) return;
@@ -4366,7 +4455,6 @@ static uint32_t flare_quad(const render_ctx_t *rc, const hcu_render_effect_draw 
 		if (col[k] < 0.0f) col[k] = 0.0f;
 	}
 	for (j = 0; j < 4; j++) {
-		any_tex |= lit_tex[light_count];
 		float x = cx[j] * sx, y = cy[j] * sy;
 		float rx = x * cr - y * sr, ry = x * sr + y * cr;
 		for (k = 0; k < 3; k++) pts[j][k] = e->position[k] + right[k] * rx + up[k] * ry;
@@ -4458,13 +4546,10 @@ static void fp_tex_warm_one(void)
 		uint32_t slot, count, local;
 		if (s_fp_warm_slot >= s_slot_count) { s_fp_warm_slot = 0u; s_fp_warm_local = 0u; }
 		slot = s_fp_warm_slot;
-
 		s = &s_slots[slot];
 		count = (s->loaded && s->has_tex) ? s->tex.texture_count : 0u;
 		if (count > 32u) count = 32u;
 		if (!s->loaded || !s->entry || !path_is_fp_model(s->entry->path) || s_fp_warm_local >= count) {
-	uint64_t tex0 = 0;
-	int textured = 0;
 			s_fp_warm_slot++;
 			s_fp_warm_local = 0u;
 			continue;
@@ -4484,6 +4569,8 @@ static void fp_tex_warm_one(void)
 static void object_pass(void *user, render_ctx_t *rc)
 {
 	uint32_t i;
+	unsigned camo_pass;
+	int camo_copied = 0;
 	uint32_t dbg_start = timer_cycles(), dbg_fx0 = 0, dbg_fx1 = 0, dbg_fx_start;
 	OBJ_STAGE(ps_a);
 	fp_tex_warm_one();
@@ -4494,9 +4581,22 @@ static void object_pass(void *user, render_ctx_t *rc)
 	s_objr.setup_emitted = obj_render_begin_view(rc);
 	if (!s_objr.setup_emitted) s_view_counters.failures++;
 #endif
-	if (textured) fx_tex_state(c, tex0, 0, 0);
+	for (camo_pass = 0; camo_pass < 2u; camo_pass++)
 	for (i = 0; i < s_draw_count && (!HCU_C3_OBJECT_VIEW_CACHE || s_objr.setup_emitted); i++) {
 		const hcu_render_object_draw *d = &s_draw[i];
+		/* Uncloaked objects first, then one framebuffer copy, then cloaked objects
+		 * so the refraction samples the world and the players who are not cloaked. */
+		if ((d->reserved_lod != 0u) != (camo_pass == 1u)) continue;
+		if (camo_pass == 1u && !camo_copied) {
+			u64 tex0 = 0, clamp = 0;
+			camo_copied = 1;
+			if (rc && rc->video && rc->chain &&
+				bsp_render_screen_effect_copy_framebuffer(rc->video, rc->chain) == 0 &&
+				bsp_render_screen_effect_texture_state(&tex0, &clamp) == 0)
+				obj_render_set_camo_screen(tex0, clamp, 1);
+			else
+				obj_render_set_camo_screen(0, 0, 0);
+		}
 		obj_slot *s = &s_slots[d->slot];
 #if !HCU_C3_OBJECT_FASTPATH
 		object_table_t table;
@@ -4505,7 +4605,6 @@ static void object_pass(void *user, render_ctx_t *rc)
 		object_t object_storage;
 		object_t *ob = &object_storage;
 #endif
-		if (textured) s_view_counters.fx_textured++;
 		model_info mi;
 		uint16_t perm[OBJ_MAX_REGIONS];
 		mat4 root;
@@ -4592,8 +4691,12 @@ static void object_pass(void *user, render_ctx_t *rc)
 #endif
 			obj_render_set_camo_time((float)s_frame * (1.0f / 30.0f));
 			obj_render_set_camo(d->reserved_lod);
+			obj_render_set_camo_super(hcu_render_object_camo_super(s_snapshot, d->object_index));
+			obj_render_set_armor_tint(hcu_render_object_armor_tint(s_snapshot, d->object_index));
 			obj_render_pass(&s_objr, rc);
 			obj_render_set_camo(0);
+			obj_render_set_camo_super(0);
+			obj_render_set_armor_tint(0);
 		#if (defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
 			(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 			s_world_render_cycles += timer_cycles() - pass_start;
@@ -4763,10 +4866,11 @@ static void object_pass(void *user, render_ctx_t *rc)
 		s_objr.pose = pose_fn;
 		s_objr.pose_user = &pose;
 		{
-			const uint32_t gov = hcu_render_objects_frame_governor_level();
-			const int governed = gov >= 4u ? 4 : gov >= 2u ? 2 : 0;   /* lodctl biases: 0, 0, 1, 1, 2 steps */
-			const int asked = (s_view_fp_lod == HCU_OBJECTS_FP_LOD_FAR) ? 4 : 0;
-			s_fp_lodctl.level = asked > governed ? asked : governed;
+			/* The first-person weapon and hands are drawn at full detail whatever the frame governor says. The coarse
+			 * copies (vertex clustered at 5 % for weapons, 12 % for arms) look crude at this size, and the governor sits at
+			 * level 4 whenever a frame runs past 30 ms, which is nearly always: v33 showed them in normal play. They remain
+			 * for quarter-screen views (asked) and for the camouflage pass, which draws from the coarsest copy itself. */
+			s_fp_lodctl.level = (s_view_fp_lod == HCU_OBJECTS_FP_LOD_FAR) ? 4 : 0;
 		}
 		s_objr.lod = &s_fp_lodctl;
 		s_fp_cam = &s_snapshot->views[s_cur_view].camera;
@@ -4782,23 +4886,31 @@ static void object_pass(void *user, render_ctx_t *rc)
 			obj_render_set_weapon_functions(s_snapshot->views[s_cur_view].first_person_function);
 			obj_render_set_camo_time((float)s_frame * (1.0f / 30.0f));
 			{
-				/* The cloak comes on and goes off over about two thirds of a second instead of switching: the target
-				 * is the unit's level, the drawn level follows it a step per rendered frame. */
-				static float fp_camo[4];
-				const uint32_t vi = s_cur_view < 4u ? s_cur_view : 3u;
-				/* Fully cloaked, the weapon and hands are only a refraction of what is behind them, which over sand or
-				 * sky is the same picture: they vanish. The player's own cloak therefore stops at 75%: about a quarter
-				 * of the lit model stays under the distortion, so the gun reads as moving glass (as retail's does). */
-				float target = (float)(s_snapshot->views[s_cur_view].unit_object < s_snapshot->object_count ?
-					s_snapshot->objects[s_snapshot->views[s_cur_view].unit_object].camo : 0u);
-				if (target > 190.0f) target = 190.0f;
-				if (fp_camo[vi] < target) { fp_camo[vi] += 13.0f; if (fp_camo[vi] > target) fp_camo[vi] = target; }
-				else if (fp_camo[vi] > target) { fp_camo[vi] -= 13.0f; if (fp_camo[vi] < target) fp_camo[vi] = target; }
-				obj_render_set_camo((uint8_t)fp_camo[vi]);
-				g_hcu_dbg_fp_camo = ((uint32_t)target << 8) | (uint32_t)fp_camo[vi];
+				/* The viewmodel uses the unit's cloak directly, including at full cloak,
+				 * where the pass is the refraction of the arms and the weapon. */
+				uint32_t unit = s_snapshot->views[s_cur_view].unit_object;
+				uint8_t target = unit < s_snapshot->object_count ? s_snapshot->objects[unit].camo : 0u;
+				if (target && !camo_copied) {
+					u64 tex0 = 0, clamp = 0;
+					camo_copied = 1;
+					if (rc && rc->video && rc->chain &&
+						bsp_render_screen_effect_copy_framebuffer(rc->video, rc->chain) == 0 &&
+						bsp_render_screen_effect_texture_state(&tex0, &clamp) == 0)
+						obj_render_set_camo_screen(tex0, clamp, 1);
+					else
+						obj_render_set_camo_screen(0, 0, 0);
+				}
+				obj_render_set_camo(target);
+				obj_render_set_camo_super(hcu_render_object_camo_super(s_snapshot, unit));
+				/* the armour colour belongs to the hands, not to the held weapon */
+				obj_render_set_armor_tint(fp->kind == HCU_OBJECTS_FP_HANDS ? hcu_render_object_armor_tint(s_snapshot, unit) : 0u);
+				g_hcu_dbg_fp_camo = ((uint32_t)target << 8) | (uint32_t)target;
 			}
 			obj_render_pass(&s_objr, &viewmodel_rc);
 			obj_render_set_camo(0);
+			obj_render_set_camo_super(0);
+			obj_render_set_armor_tint(0);
+			obj_render_set_camo_screen(0, 0, 0);
 			obj_render_set_weapon_functions(NULL);
 			bsp_render_set_object_claim_priority(0);
 		#if (defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
@@ -4823,7 +4935,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 		}
 	}
 	dbg_fx_start = timer_cycles();
-	if (viewmodel_ready) fx_pass(&viewmodel_rc, 1);
+	if (viewmodel_ready) { fx_pass(&viewmodel_rc, 1); flare_pass(&viewmodel_rc); }
 	dbg_fx1 = timer_cycles() - dbg_fx_start;
 #if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
 	{
@@ -4850,16 +4962,19 @@ static void object_pass(void *user, render_ctx_t *rc)
 #if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
 			if (s_fp_render_cycles > 294912u * 8u || s_world_render_cycles > 294912u * 16u || (s_frame % 30u) == 0u)
 			{
-				uint32_t ee[8];
+				uint32_t ee[8], fl[6];
 				obj_render_ee_stats(ee);
-				printf("HALO_PS2_LOCAL lag-draw frame=%u view=%u world-ms=%.2f fp-ms=%.2f fx-bytes=%u drawn=%u tris=%u ee-calls=%u evals=%u need=%u need-tris=%u eval-ms=%.2f need-ms=%.2f gov=%u fp-models=%u fp-same-pose=%u fp-camo=%u/%u\n",
+				obj_render_fp_lod_stats(fl);
+				printf("HALO_PS2_LOCAL lag-draw frame=%u view=%u world-ms=%.2f fp-ms=%.2f fx-bytes=%u drawn=%u tris=%u ee-calls=%u evals=%u need=%u need-tris=%u eval-ms=%.2f need-ms=%.2f gov=%u fp-models=%u fp-same-pose=%u fp-camo=%u/%u fp-lod=%u tris=%u/%u/%u/%u/%u camo-tris=%u\n",
 					(unsigned)s_frame, (unsigned)s_cur_view,
 					timer_ms(0, s_world_render_cycles), timer_ms(0, s_fp_render_cycles),
 					(unsigned)s_view_counters.fx_source_read_bytes,
 					(unsigned)s_view_drawn, (unsigned)s_view_triangles,
 					(unsigned)ee[5], (unsigned)ee[0], (unsigned)ee[1], (unsigned)ee[2],
 					timer_ms(0, ee[3]), timer_ms(0, ee[4]), (unsigned)hcu_render_objects_frame_governor_level(),
-					(unsigned)ee[6], (unsigned)ee[7], (unsigned)(g_hcu_dbg_fp_camo >> 8), (unsigned)(g_hcu_dbg_fp_camo & 255u));
+					(unsigned)ee[6], (unsigned)ee[7], (unsigned)(g_hcu_dbg_fp_camo >> 8), (unsigned)(g_hcu_dbg_fp_camo & 255u),
+					(unsigned)fl[5], (unsigned)fl[0], (unsigned)fl[1], (unsigned)fl[2], (unsigned)fl[3], (unsigned)fl[4],
+					(unsigned)obj_render_camo_tris());
 			}
 #endif
 		}
