@@ -239,7 +239,18 @@ typedef struct hcu_main_menu_state {
 	hcu_main_menu_variant saved_variants[HCU_MAIN_MENU_PROFILE_COUNT]
 		[HCU_MAIN_MENU_SAVED_VARIANT_COUNT];
 	hcu_main_menu_gt gt;
+	/* The pregame's start countdown (retail "Game Start in:"): A/Cross starts it, B/Circle cancels it, and the game
+	 * launches when HCU_MAIN_MENU_START_COUNTDOWN_MS have passed on the clock the run loop feeds in. */
+	uint8_t start_active;
+	uint32_t clock_ms;
+	uint32_t start_ms;
 } hcu_main_menu_state;
+
+#define HCU_MAIN_MENU_START_COUNTDOWN_MS 3000u
+/* The run loop's millisecond clock; the countdown is measured against it. */
+void hcu_main_menu_set_clock(hcu_main_menu_state *state, unsigned now_ms);
+/* Whole seconds left on the pregame countdown, rounded up (3, 2, 1); 0 when it is not running. */
+unsigned hcu_main_menu_start_seconds(const hcu_main_menu_state *state);
 
 void hcu_main_menu_state_init(hcu_main_menu_state *state);
 /* The retail default rules of a base game type (HCU_GAME_CTF .. HCU_GAME_RACE). */

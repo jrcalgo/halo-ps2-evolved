@@ -371,6 +371,8 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 	/* the retail settings flow (profile picker and its screens) and VIDEO & AUDIO */
 	if (hcu_menu_settings_handles(state->page))
 		return hcu_menu_settings_step(state, up, down, left, right, confirm, back);
+	if (state->page != HCU_MAIN_MENU_PAGE_LOBBY) state->start_active = 0;
+	if (back && state->start_active) { state->start_active = 0; return HCU_MAIN_MENU_ACTION_NONE; }
 	if (back) {
 		switch (state->page) {
 		case HCU_MAIN_MENU_PAGE_TYPE: state->page = HCU_MAIN_MENU_PAGE_TITLE; break;
@@ -442,13 +444,30 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 	if (state->page == HCU_MAIN_MENU_PAGE_LOBBY) {
 		/* The retail pregame: only the teams are chosen here (left/right per pad), then A starts the game. */
 		if (left || right) hcu_main_menu_pregame_team(state, 0, left ? -1 : 1);
-		if (confirm && state->player_count) {
+		if (state->start_active) {
+			if (state->clock_ms - state->start_ms < HCU_MAIN_MENU_START_COUNTDOWN_MS) return HCU_MAIN_MENU_ACTION_NONE;
+			state->start_active = 0;
 			hcu_main_menu_variant_sync_team_type(&state->session.variant);
 			return HCU_MAIN_MENU_ACTION_MULTIPLAYER;
 		}
+		if (confirm && state->player_count) { state->start_active = 1; state->start_ms = state->clock_ms; }
 		return HCU_MAIN_MENU_ACTION_NONE;
 	}
 	return HCU_MAIN_MENU_ACTION_NONE;
+}
+
+void hcu_main_menu_set_clock(hcu_main_menu_state *state, unsigned now_ms)
+{
+	if (state) state->clock_ms = now_ms;
+}
+
+unsigned hcu_main_menu_start_seconds(const hcu_main_menu_state *state)
+{
+	unsigned elapsed;
+	if (!state || !state->start_active) return 0;
+	elapsed = state->clock_ms - state->start_ms;
+	if (elapsed >= HCU_MAIN_MENU_START_COUNTDOWN_MS) return 1;
+	return (HCU_MAIN_MENU_START_COUNTDOWN_MS - elapsed + 999u) / 1000u;
 }
 
 static unsigned menu_port_count(const hcu_main_menu_state *state)
@@ -2285,6 +2304,8 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 				state.page, state.row, state.item, up, down, left, right, confirm, back);
 		if (state.page == HCU_MAIN_MENU_PAGE_ONLINE)
 			hcu_link_net_pump();
+		if (state.page == HCU_MAIN_MENU_PAGE_ONLINE && (events[0].edges & PAD_BTN_TRIANGLE))
+			hcu_online_menu_toggle_editor(&state);
 #if defined(__mips__)
 		hcu_spu_tick(menu_elapsed_ms());
 		/* The intro is 33.29 s; each next piece starts on the frame nearest the end of the one before (scheduled
@@ -2334,6 +2355,16 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		else if (up || down || left || right)
 			menu_sound("sound\\sfx\\ui\\cursor", HCU_SOUND_EVENT_IMPULSE, frame);
 #endif
+		{
+			/* the pregame countdown runs on the wall clock; each second ticks the cursor sound */
+			static unsigned s_count_last;
+			unsigned seconds;
+			hcu_main_menu_set_clock(&state, menu_elapsed_ms());
+			seconds = hcu_main_menu_start_seconds(&state);
+			if (seconds && seconds != s_count_last)
+				menu_sound("sound\\sfx\\ui\\cursor", HCU_SOUND_EVENT_IMPULSE, frame);
+			s_count_last = seconds;
+		}
 		if (hcu_menu_settings_handles(state.page)) {
 			/* the settings flow takes Square, Triangle, R1 and the keyboard's keys beside the merged arguments */
 			unsigned mask = 0, port;
@@ -2414,6 +2445,8 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 		video_set_render_profile(video, state.resolution);
 		if (state.page == HCU_MAIN_MENU_PAGE_ONLINE && (events[0].edges & PAD_BTN_SQUARE))
 			hcu_online_menu_refresh(&state);
+		if (hcu_online_menu_take_settings_changed())
+			printf("HALO_PS2_LOCAL companion-settings-save result=%d\n", menu_storage_save_system(&state));
 		{
 			/* what the settings flow wants on the card: profiles (SAVE CHANGES), deleted profiles, SYSTEM.DAT (leaving
 			 * VIDEO & AUDIO). A profile write never touches SYSTEM.DAT and the other way round. */

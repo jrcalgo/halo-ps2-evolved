@@ -99,3 +99,13 @@ Not checked: online against a real server, four players (the fourth viewport sta
 ## Online on PCSX2 (2026-11-12)
 
 `python3 tools/ps2_link_bridge.py --data-root <dir containing maps/>` starts the OpenCE companion on 0.0.0.0:6467; the PS2 menu connects to it (default host 192.168.1.224, editable with Triangle on the MATCH BROWSER page; PCSX2 needs DEV9 `EthApi = Sockets`). The companion serves one PS2 connection at a time. On a second companion at port 6468 (set in the menu with Triangle, Up, Right, Cross) the MATCH BROWSER listed a live public game ("12345", Derelict, Slayer, Team Game, 1/2, Joinable) with its map and gametype pictures. Selecting it answered "THAT GAME IS NO LONGER JOINABLE" because the host had gone. A desktop session earlier joined a Bloodgulch Slayer Pro game according to the companion log (load and resume). Playing a full online match was not seen on screen.
+
+## Pregame start countdown
+
+Retail's pregame has a "Game Start in: 0:NN" label and timer (`autostart_label`, `autostart_text` in `ui.map`;
+A/Start run `net game speed start`). On the PS2 split-screen pregame, Cross (or Start) with at least one player starts a
+visual 3 second countdown (`HCU_MAIN_MENU_START_COUNTDOWN_MS`) that shows the retail label and timer, ticks the cursor
+sound each second, and launches the game at zero. Circle cancels it (and a second Circle leaves the pregame); teams can
+still be swapped while it runs. The countdown is measured against the run loop's wall clock
+(`hcu_main_menu_set_clock`). Verified on PCSX2: 0:03 then 0:01 on screen, then the Blood Gulch chain-load. The online
+pregame and the retail X "delay start" button are not part of this.

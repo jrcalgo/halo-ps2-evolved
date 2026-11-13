@@ -108,6 +108,7 @@ static int online_browser_joins_installed_map(void)
 		load[lat++] = 0;
 		lat = append_str(load, (int)sizeof load, lat, "hcu1007");
 		if (lat < 0) return 98;
+		load[lat++] = 1; /* admitted CTF engine */
 		hcu_link_ingest(HCU_LINK_LOAD, load, lat);
 	}
 	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 0) != HCU_MAIN_MENU_ACTION_MULTIPLAYER) return 99;
@@ -120,10 +121,11 @@ static int online_browser_joins_installed_map(void)
 		load[lat++] = 0;
 		lat = append_str(load, (int)sizeof load, lat, "hcu1007");
 		if (lat < 0) return 101;
+		load[lat++] = 4; /* admitted King engine */
 		hcu_link_ingest(HCU_LINK_LOAD, load, lat);
 	}
 	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 0) != HCU_MAIN_MENU_ACTION_MULTIPLAYER) return 102;
-	if (state.session.variant.game_type != HCU_GAME_KING || !state.session.variant.king_moving_hill)
+	if (state.session.variant.game_type != HCU_GAME_KING || !state.session.variant.teams)
 		return 103;
 	return 0;
 }
@@ -552,7 +554,25 @@ int main(void)
 	/* The pregame has no options row: rules are edited from EDIT GAMETYPES (the page is entered directly here). */
 	state.row = 0;
 	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
-	if (state.page != HCU_MAIN_MENU_PAGE_LOBBY) return 8; /* a confirm on the pregame starts the game */
+	if (state.page != HCU_MAIN_MENU_PAGE_LOBBY) return 8;
+	/* a confirm on the pregame starts a 3 second countdown; the game launches when it runs out, B cancels it */
+	if (!state.player_count) state.player_count = 1;
+	state.start_active = 0;
+	hcu_main_menu_set_clock(&state, 10000u);
+	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0) != HCU_MAIN_MENU_ACTION_NONE) return 8;
+	if (hcu_main_menu_start_seconds(&state) != 3u) return 8;
+	hcu_main_menu_set_clock(&state, 11200u);
+	if (hcu_main_menu_start_seconds(&state) != 2u ||
+		hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 0) != HCU_MAIN_MENU_ACTION_NONE) return 8;
+	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 1);
+	if (hcu_main_menu_start_seconds(&state) != 0 || state.page != HCU_MAIN_MENU_PAGE_LOBBY) return 8;
+	hcu_main_menu_set_clock(&state, 20000u);
+	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
+	hcu_main_menu_set_clock(&state, 22999u);
+	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 0) != HCU_MAIN_MENU_ACTION_NONE) return 8;
+	hcu_main_menu_set_clock(&state, 23000u);
+	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 0, 0) != HCU_MAIN_MENU_ACTION_MULTIPLAYER) return 8;
+	state.page = HCU_MAIN_MENU_PAGE_LOBBY;
 	/* A fresh Slayer variant places every multiplayer vehicle (DEFAULT), not the warthog alone. */
 	if (state.session.variant.vehicle_set != 0) return 106;
 	{

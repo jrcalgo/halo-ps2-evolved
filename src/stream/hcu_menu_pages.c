@@ -366,9 +366,17 @@ static int hook_pregame(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o
 		return 1;
 	}
 	if (is_tag(pages, op, T_CHOOSE_TEAMS)) { if (!v->teams) o->hide = 1; return 1; }
-	/* a local game has no countdown and no delay */
-	if (is_tag(pages, op, T_AUTOSTART_LABEL) || is_tag(pages, op, T_AUTOSTART_TEXT) ||
-		is_tag(pages, op, T_DELAY_BUTTON) || is_tag(pages, op, T_DELAY_TEXT)) { o->hide = 1; return 1; }
+	/* the retail "Game Start in: 0:03" shows while the start countdown runs; a local game has no delay button */
+	if (is_tag(pages, op, T_AUTOSTART_LABEL) || is_tag(pages, op, T_AUTOSTART_TEXT)) {
+		const unsigned seconds = hcu_main_menu_start_seconds(state);
+		if (!seconds) { o->hide = 1; return 1; }
+		if (is_tag(pages, op, T_AUTOSTART_TEXT)) {
+			(void)snprintf(number, sizeof number, "0:%02u", seconds);
+			set_text(c, o, number, (unsigned)strlen(number));
+		}
+		return 1;
+	}
+	if (is_tag(pages, op, T_DELAY_BUTTON) || is_tag(pages, op, T_DELAY_TEXT)) { o->hide = 1; return 1; }
 	selection_info(state, state->session.variant_index, &type, &teams, &slot);
 	if (is_tag(pages, op, T_GAME_PIC)) { o->frame = (int)frame_clamp(pages, op->a, type); return 1; }
 	if (is_tag(pages, op, T_MAP_PIC)) { o->frame = (int)frame_clamp(pages, op->a, state->session.map); return 1; }
