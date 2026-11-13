@@ -381,8 +381,8 @@ static void apply_loadout(void)
 	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
 	{
 		static unsigned n;
-		if ((n++ % 10u) == 0u)
-			printf("HALO_PS2_PROBE loadout serial=%u cur=%d gren=%u,%u s0=%08x:%d/%d s1=%08x:%d/%d\n", lo.serial, (int)lo.current,
+		if ((n++ % 4u) == 0u)
+			printf("HALO_PS2_PROBE loadout ccur=%d cdes=%d serial=%u cur=%d gren=%u,%u s0=%08x:%d/%d s1=%08x:%d/%d\n", (int)unit->unit.current_weapon_index, (int)unit->unit.desired_weapon_index, lo.serial, (int)lo.current,
 				(unsigned)lo.grenades[0], (unsigned)lo.grenades[1], (unsigned)lo.slot[0].definition,
 				(int)lo.slot[0].loaded, (int)lo.slot[0].total, (unsigned)lo.slot[1].definition,
 				(int)lo.slot[1].loaded, (int)lo.slot[1].total);
