@@ -1,0 +1,177 @@
+From 5281ce6931cb99528248765c214b1cdb41e8205f Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 01:11:54 -0500
+Subject: [PATCH 1/8] Dial the invite's tunnel address when a host
+ advertisement sits in the CGNAT range, and log why a game stream closes.
+
+(cherry picked from commit 4946ac5e8b3a58127dd898cf4e9ecce33ee9ff0e)
+---
+ port/linux/src/p2p.c  | 50 +++++++++++++++++++++++++++++++++++++------
+ port/linux/src/p2p.h  |  3 +++
+ port/linux/src/xnet.c |  2 +-
+ 3 files changed, 47 insertions(+), 8 deletions(-)
+
+diff --git a/port/linux/src/p2p.c b/port/linux/src/p2p.c
+index aea3c2f6..fc235db1 100644
+--- a/port/linux/src/p2p.c
++++ b/port/linux/src/p2p.c
+@@ -1836,7 +1836,10 @@ int p2p_outgoing(int stream, int socket, unsigned long *address, unsigned short
+ 	if (!peer)
+ 		result = address_retired(*address) ? -1 : 0;
+ 	else if (!peer->connected)
++	{
+ 		result = -1;
++		platform_log("Internet play: peer for %08lx is not up yet", (unsigned long)network_long(*address));
++	}
+ 	else if (stream)
+ 	{
+ 		struct listener *listener = find_listener((int)(peer - p2p.peers), *port);
+@@ -1847,7 +1850,11 @@ int p2p_outgoing(int stream, int socket, unsigned long *address, unsigned short
+ 			*address = p2p.local_address;
+ 			*port = listener->local_port;
+ 			result = 1;
++			platform_log("Internet play: carrying the game stream for port %u",
++				(unsigned)network_short(listener->remote_port));
+ 		}
++		else
++			platform_log("Internet play: no stream stand-in for port %u", (unsigned)network_short(*port));
+ 	}
+ 	else
+ 	{
+@@ -2007,6 +2014,31 @@ int p2p_peer_address(const unsigned char *peer_identifier, unsigned long *addres
+ 	return result;
+ }
+ 
++/* The join target, when its advertisement names itself with an address in
++the tunnel's range (a carrier's NAT uses 100.64.0.0/10 too) and an identifier
++the tunnel does not know. The game would otherwise dial that address. */
++int p2p_join_target_address(unsigned long *address)
++{
++	struct peer *peer;
++	int result = 0;
++	int index;
++
++	if (!p2p.running || !address)
++		return 0;
++	pthread_mutex_lock(&p2p_lock);
++	for (index = 0; index < P2P_IDENTIFIER_SIZE; index++)
++		if (p2p.join_host[index])
++			break;
++	peer = index < P2P_IDENTIFIER_SIZE ? find_peer(p2p.join_host) : NULL;
++	if (peer && peer->connected && !peer->probe)
++	{
++		*address = peer->virtual_address;
++		result = 1;
++	}
++	pthread_mutex_unlock(&p2p_lock);
++	return result;
++}
++
+ int p2p_peer_ping(const unsigned char *peer_identifier)
+ {
+ 	struct peer *peer;
+@@ -2247,8 +2279,10 @@ static void stream_message(struct stream *stream, unsigned char type, const void
+ 	ikcp_send(stream->kcp, (const char *)message, size + 1);
+ }
+ 
+-static void stream_local_closed(struct stream *stream)
++static void stream_local_closed(struct stream *stream, const char *why)
+ {
++	if (!stream->local_closed)
++		platform_log("Internet play: game stream closed (%s)", why);
+ 	close_socket(&stream->socket);
+ 	/* (its port the system gives again now, not when the stream is let go
+ 	once the peer has all it sent: remembered from now, and no longer the
+@@ -2285,9 +2319,11 @@ static void listener_readable(struct listener *listener)
+ 		a LAN address, other machines could reach it) */
+ 		if (from.sin_addr.s_addr != p2p.local_address && from.sin_addr.s_addr != network_long(0x7F000001))
+ 		{
++			platform_log("Internet play: refused a game stream from %08lx", (unsigned long)from.sin_addr.s_addr);
+ 			posix_socket_close(socket);
+ 			continue;
+ 		}
++		platform_log("Internet play: the game connected its stream");
+ 		posix_socket_set_nonblocking(socket, 1);
+ 		posix_socket_set_nodelay(socket);
+ 		posix_random_bytes(&conversation, sizeof(conversation));
+@@ -2325,7 +2361,7 @@ static void stream_opened(struct stream *stream, const unsigned char *data, int
+ 	if (stream->socket < 0 || (posix_socket_connect(stream->socket, &to, sizeof(to)) < 0 && !would_block()))
+ 	{
+ 		stream->local_port = 0;
+-		stream_local_closed(stream);
++		stream_local_closed(stream, "could not reach the game");
+ 		return;
+ 	}
+ 	stream->state = _stream_connecting;
+@@ -2380,7 +2416,7 @@ static void stream_flush_pending(struct stream *stream)
+ 		if (sent < 0)
+ 		{
+ 			if (!would_block())
+-				stream_local_closed(stream);
++				stream_local_closed(stream, "send failed");
+ 			return;
+ 		}
+ 		memmove(stream->pending, stream->pending + sent, (size_t)(stream->pending_size - sent));
+@@ -2402,7 +2438,7 @@ static void stream_update(struct stream *stream)
+ 		{
+ 			/* larger than any this sends: nothing behind it would get
+ 			through */
+-			stream_local_closed(stream);
++			stream_local_closed(stream, "message too large");
+ 			stream->remote_closed = 1;
+ 			break;
+ 		}
+@@ -2434,7 +2470,7 @@ static void stream_update(struct stream *stream)
+ 	}
+ 	stream_flush_pending(stream);
+ 	if (stream->remote_closed && !stream->pending_size && stream->socket >= 0)
+-		stream_local_closed(stream);
++		stream_local_closed(stream, "peer closed it");
+ 	/* finished: both ends closed and everything delivered, or the tunnel
+ 	gave up on it */
+ 	if ((stream->local_closed && stream->remote_closed && !ikcp_waitsnd(stream->kcp)) ||
+@@ -2457,7 +2493,7 @@ static void stream_readable(struct stream *stream)
+ 
+ 		if (size == 0 || (size < 0 && !would_block()))
+ 		{
+-			stream_local_closed(stream);
++			stream_local_closed(stream, "game closed it");
+ 			return;
+ 		}
+ 		if (size < 0)
+@@ -3850,7 +3886,7 @@ static void *p2p_thread(void *unused)
+ 			struct stream *stream = &p2p.streams[index];
+ 
+ 			if (stream->used && stream->state == _stream_connecting && elapsed(stream->created_time, 5000))
+-				stream_local_closed(stream);
++				stream_local_closed(stream, "game did not accept");
+ 		}
+ #ifdef HALO_PROFILE
+ 		profile_trace_end(p2p_profile_names.streams);
+diff --git a/port/linux/src/p2p.h b/port/linux/src/p2p.h
+index f6d453c3..690f6f90 100644
+--- a/port/linux/src/p2p.h
++++ b/port/linux/src/p2p.h
+@@ -31,6 +31,9 @@ const unsigned char *p2p_identifier(void);
+ /* the address the game reaches the machine with this identifier at, if it
+ is an internet play peer (reached yet or not) */
+ int p2p_peer_address(const unsigned char *identifier, unsigned long *address);
++/* the machine an invite join is reaching, when its advertisement cannot be
++matched to a peer by identifier */
++int p2p_join_target_address(unsigned long *address);
+ /* the ping to the machine with this identifier, in milliseconds, if the
+ tunnel reaches it; -1 if not, or not timed yet */
+ int p2p_peer_ping(const unsigned char *identifier);
+diff --git a/port/linux/src/xnet.c b/port/linux/src/xnet.c
+index e4ef954b..36703927 100644
+--- a/port/linux/src/xnet.c
++++ b/port/linux/src/xnet.c
+@@ -1162,7 +1162,7 @@ INT WSAAPI XNetXnAddrToInAddr(const XNADDR *address, const XNKID *key_identifier
+ 
+ 	(void)key_identifier;
+ 	/* an internet play peer's XNADDR carries its identifier */
+-	if (p2p_peer_address(address->abEnet, &peer))
++	if (p2p_peer_address(address->abEnet, &peer) || p2p_join_target_address(&peer))
+ 		result->s_addr = peer;
+ 	else
+ 		*result = address->ina;

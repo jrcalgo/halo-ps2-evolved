@@ -1,0 +1,146 @@
+From 6fdfa33ba76e451c7747da3bc92db4a6ade5ba11 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 08:10:17 -0500
+Subject: [PATCH 6/8] Test switches for the PS2 companion: give the console's
+ player a weapon, throw a projectile in front of it.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit 405583dd82d0c5ececa3bee4cf999f4b829f54b3)
+---
+ port/linux/game/ps2_link_host.c | 95 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 94 insertions(+), 1 deletion(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index d132878c..4e2e8000 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -16,6 +16,7 @@ back down the link.
+ #include "interface/player_ui.h"
+ #include "effects/player_effects.h"
+ #include "items/weapons.h"
++#include "cache/cache_files.h"
+ #include "units/units.h"
+ #include "main/main.h"
+ 
+@@ -464,7 +465,14 @@ static void send_world_objects(void)
+ 		for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
+ 			struct player_datum *player = player_try_and_get(index);
+ 			if (!player || player->quit_out_of_game || player->local_player_index < 0) continue;
+-			if (player->unit_index != NONE) self = object_try_and_get(player->unit_index);
++			if (player->unit_index != NONE) {
++				self = object_try_and_get(player->unit_index);
++				/* seated: the vehicle's place (the seat's own position is relative to it) */
++				if (self && self->object.parent_object_index != NONE) {
++					struct object_datum *carrier = object_try_and_get(self->object.parent_object_index);
++					if (carrier && carrier->object.type == _object_type_vehicle) self = carrier;
++				}
++			}
+ 			break;
+ 		}
+ 	}
+@@ -491,6 +499,16 @@ static void send_world_objects(void)
+ 		picks[slot].distance = d;
+ 		picks[slot].index = iterator.index;
+ 	}
++	if (getenv("HALO_PS2_LINK_TEST_PROJECTILE")) {
++		static int logged;
++		int p, projectiles = 0;
++		for (p = 0; p < pick_count; ++p) {
++			struct object_datum *candidate = object_try_and_get(picks[p].index);
++			if (candidate && candidate->object.type == _object_type_projectile) projectiles++;
++		}
++		if (projectiles && logged++ < 12)
++			platform_log("ps2 link test: %d projectile(s) among the %d nearest sent", projectiles, pick_count);
++	}
+ 	put_u32(payload, ++s_object_world_serial);
+ 	for (i = 0; i < pick_count && count < PS2_WORLD_OBJECTS_MAX; ++i) {
+ 		unsigned char *row = payload + at;
+@@ -543,6 +561,79 @@ static void send_damage(short local_player_index)
+ 	ps2_link_io_send(PS2_DAMAGE, payload, (int)sizeof payload);
+ }
+ 
++/* A test (HALO_PS2_LINK_TEST_PROJECTILE=<name part of a projectile tag>, from HALO_PS2_LINK_TEST_PROJECTILE_AT game
++ * seconds): every 3 seconds a projectile is made 4 units in front of the console's player and thrown up, so mirrored projectiles
++ * can be seen on the console (the scripted test's shots are hit tests that make none). */
++static void test_spawn_projectile(struct player_datum *player)
++{
++	static long next_at;
++	static int made;
++	const char *name = getenv("HALO_PS2_LINK_TEST_PROJECTILE");
++	const char *at = getenv("HALO_PS2_LINK_TEST_PROJECTILE_AT");
++	struct unit_datum *unit;
++	struct tag_iterator iterator;
++	struct object_placement_data placement;
++	long tag, projectile;
++	if (!name || !at || player->unit_index == NONE || game_time_get() < (long)(atof(at) * 30.0) || game_time_get() < next_at)
++		return;
++	unit = unit_try_and_get(player->unit_index);
++	if (!unit || unit->object.parent_object_index != NONE) return;
++	next_at = game_time_get() + 90;
++	tag_iterator_new(&iterator, 'proj');
++	while ((tag = tag_iterator_next(&iterator)) != NONE) {
++		const char *tag_name = tag_get_name(tag);
++		if (tag_name && strstr(tag_name, name)) break;
++	}
++	if (tag == NONE) { platform_log("ps2 link test: no projectile tag named like %s", name); return; }
++	object_placement_data_new(&placement, tag, NONE);
++	/* 4 units ahead along the player's aim and thrown straight up, so it rises and falls in the console's view */
++	placement.position.x = unit->object.position.x + unit->unit.aiming_vector.i * 4.f;
++	placement.position.y = unit->object.position.y + unit->unit.aiming_vector.j * 4.f;
++	placement.position.z = unit->object.position.z + 0.8f;
++	placement.forward.i = 0.f; placement.forward.j = 0.f; placement.forward.k = 1.f;
++	placement.up.i = 1.f; placement.up.j = 0.f; placement.up.k = 0.f;
++	placement.translational_velocity.i = 0.f;
++	placement.translational_velocity.j = 0.f;
++	placement.translational_velocity.k = 0.f;
++	projectile = object_new(&placement);
++	if (made++ < 3) platform_log("ps2 link test: projectile %s made %s", tag_get_name(tag), projectile == NONE ? "refused" : "ok");
++}
++
++/* A test (HALO_PS2_LINK_TEST_GIVE_AT=<game seconds>): the console's player takes a weapon lying about that it does not
++ * hold, through the engine's own inventory, so the loadout the console is sent gains one the console has to make. */
++static void test_give_weapon(struct player_datum *player)
++{
++	static int done;
++	const char *at = getenv("HALO_PS2_LINK_TEST_GIVE_AT");
++	struct object_iterator weapons;
++	struct unit_datum *unit;
++	if (done || !at || player->unit_index == NONE || game_time_get() < (long)(atof(at) * 30.0)) return;
++	unit = unit_try_and_get(player->unit_index);
++	if (!unit) return;
++	{
++		static long last_log;
++		if (game_time_get() - last_log >= 300) {
++			last_log = game_time_get();
++			platform_log("ps2 link test: give due at game time %ld, now %ld", (long)(atof(at) * 30.0), (long)game_time_get());
++		}
++	}
++	object_iterator_new(&weapons, _object_mask_weapon, 0);
++	while (object_iterator_next(&weapons)) {
++		struct object_datum *weapon = object_get(weapons.index);
++		int slot, held = 0;
++		if (weapon->object.parent_object_index != NONE || !TEST_FLAG(weapon->object.flags, _object_connected_to_map_bit))
++			continue;
++		for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; ++slot)
++			if (unit->unit.weapon_object_indices[slot] != NONE &&
++				object_get(unit->unit.weapon_object_indices[slot])->definition_index == weapon->definition_index) held = 1;
++		if (held) continue;
++		done = 1;
++		platform_log("ps2 link test: console player takes %s: %s", tag_get_name(weapon->definition_index),
++			unit_add_weapon_to_inventory(player->unit_index, weapons.index, TRUE) ? "ok" : "refused");
++		return;
++	}
++}
++
+ /* What the console's player carries: the weapon slot in hand, each slot's weapon by its tag's name hash (0 for none) with
+  * its rounds and heat, and the grenades. The console's own unit takes it over (hcu_online_runtime.c), as the host has
+  * applied the game's rules (pickups, drops, ammo, reloads). */
+@@ -553,6 +644,8 @@ static void send_loadout(struct player_datum *player)
+ 	struct unit_datum *unit = player->unit_index == NONE ? NULL : unit_try_and_get(player->unit_index);
+ 	int slot;
+ 	if (!unit) return;
++	test_give_weapon(player);
++	test_spawn_projectile(player);
+ 	memset(payload, 0, sizeof payload);
+ 	put_u32(payload, ++s_serial);
+ 	payload[4] = (unsigned char)(char)unit->unit.current_weapon_index;

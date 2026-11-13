@@ -1,0 +1,159 @@
+From e8e6e659e924b624fdc912407978da36bd7e7927 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 09:47:16 -0500
+Subject: [PATCH 7/8] Send the console pad's control to the host before the
+ action is queued.
+
+The companion overwrote the local player's control after player_control_update had already queued the action, so the host only ever received the companion's idle input and never the console's fire or grenade throw. The hook now runs inside handle_one_player_input (a weak reference: null in the console's own build).
+
+Also: HALO_NETWORK_TEST_GRENADES gives the host's last player two grenades of each kind, HALO_PS2_LINK_LOG_CONTROL logs the control flags the companion receives, and the test status line prints each unit's control flags and grenade throw state.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit 8c2478c22f70c71d87ad5ea7942da52e7c169ddb)
+---
+ port/linux/game/network_test.c  | 27 +++++++++++++++++++++++++++
+ port/linux/game/ps2_link_host.c | 13 +++++++++++++
+ port/linux/src/port_config.c    |  4 ++++
+ source/game/player_control.c    | 10 ++++++++++
+ 4 files changed, 54 insertions(+)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index 77b7abf7..257075f0 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -163,6 +163,7 @@ static struct
+ 	real shoot_interval;
+ 	real vehicle_time;
+ 	real pickup_time;
++	real grenades_time;
+ 	char pickup_weapon[64];
+ 	/* debug.network_test_chat's, and the lines said this game */
+ 	real chat_time;
+@@ -255,6 +256,7 @@ static void network_test_read_settings(
+ 	network_test.shoot_interval = (real)config_real("debug.network_test_shoot");
+ 	network_test.vehicle_time = (real)config_real("debug.network_test_vehicle");
+ 	network_test.pickup_time = (real)config_real("debug.network_test_pickup");
++	network_test.grenades_time = (real)config_real("debug.network_test_grenades");
+ 	network_test.chat_time = (real)config_real("debug.network_test_chat");
+ 	snprintf(network_test.pickup_weapon, sizeof(network_test.pickup_weapon), "%s",
+ 		config_string("debug.network_test_pickup_weapon"));
+@@ -390,6 +392,8 @@ static void network_test_log_players(
+ 				(int)unit->unit.animation.aiming_screen_index, (int)unit->unit.animation.looking_screen_index,
+ 				(int)unit->unit.animation.state,
+ 				sqrt(unit->unit.throttle.i * unit->unit.throttle.i + unit->unit.throttle.j * unit->unit.throttle.j));
++			network_test_append(line, (int)sizeof(line), &length, " c%lx gs%d", (unsigned long)unit->unit.control_flags,
++				(int)unit->unit.grenade_throw_state);
+ 			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
+ 			{
+ 				long weapon_index = unit->unit.weapon_object_indices[slot];
+@@ -1214,6 +1218,29 @@ void network_test_update(
+ 				test_input_hold_action(hold);
+ 			}
+ 		}
++		/* debug.network_test_grenades: the host gives its last player two grenades of each kind */
++		if (network_test.grenades_time > 0.0f && network_test.mode == _network_test_host)
++		{
++			long grenades_time = (long)(network_test.grenades_time * TICKS_PER_SECOND);
++
++			if (game_time_get() >= grenades_time && game_time_get() - grenades_time < TICKS_PER_SECOND)
++			{
++				struct data_iterator iterator;
++				struct player_datum *player;
++				struct player_datum *last = NULL;
++
++				data_iterator_new(&iterator, player_data);
++				while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
++					last = player;
++				if (last && last->unit_index != NONE)
++				{
++					struct unit_datum *unit = unit_get(last->unit_index);
++
++					unit->unit.grenade_counts[0] = 2;
++					unit->unit.grenade_counts[1] = 2;
++				}
++			}
++		}
+ 		/* debug.network_test_chat: each machine's player says a line to
+ 		everyone that many seconds in, one to the team two seconds on, and
+ 		one to the vehicle two more on, the host having seated the last two
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 4e2e8000..6cde1cc4 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -637,6 +637,8 @@ static void test_give_weapon(struct player_datum *player)
+ /* What the console's player carries: the weapon slot in hand, each slot's weapon by its tag's name hash (0 for none) with
+  * its rounds and heat, and the grenades. The console's own unit takes it over (hcu_online_runtime.c), as the host has
+  * applied the game's rules (pickups, drops, ammo, reloads). */
++static signed char s_logged_grenades[2];
++
+ static void send_loadout(struct player_datum *player)
+ {
+ 	static unsigned s_serial;
+@@ -644,6 +646,8 @@ static void send_loadout(struct player_datum *player)
+ 	struct unit_datum *unit = player->unit_index == NONE ? NULL : unit_try_and_get(player->unit_index);
+ 	int slot;
+ 	if (!unit) return;
++	s_logged_grenades[0] = unit->unit.grenade_counts[0];
++	s_logged_grenades[1] = unit->unit.grenade_counts[1];
+ 	test_give_weapon(player);
+ 	test_spawn_projectile(player);
+ 	memset(payload, 0, sizeof payload);
+@@ -917,6 +921,15 @@ void ps2_link_host_after_control(void)
+ 	control->primary_trigger = rd_f32(s_control + 25);
+ 	control->desired_weapon_index = (short)(signed char)s_control[29];
+ 	control->desired_grenade_index = (short)(signed char)s_control[30];
++	if (getenv("HALO_PS2_LINK_LOG_CONTROL")) {
++		static unsigned long s_logged_flags = 0xffffffffUL;
++		if (control->control_flags != s_logged_flags) {
++			s_logged_flags = control->control_flags;
++			platform_log("ps2 link: control flags %08lx trigger %.2f grenade %d (player 0 grenades %d/%d)",
++				control->control_flags, (double)control->primary_trigger, (int)control->desired_grenade_index,
++				(int)s_logged_grenades[0], (int)s_logged_grenades[1]);
++		}
++	}
+ 	control->zoom_level = (short)(signed char)s_control[31];
+ 	s_control_applied_tick = ((unsigned)s_control[0] << 24) |
+ 		((unsigned)s_control[1] << 16) | ((unsigned)s_control[2] << 8) | s_control[3];
+diff --git a/port/linux/src/port_config.c b/port/linux/src/port_config.c
+index ac9a13bf..89e2f55d 100644
+--- a/port/linux/src/port_config.c
++++ b/port/linux/src/port_config.c
+@@ -1116,6 +1116,10 @@ static const struct config_setting config_settings[] =
+ 	{ "debug.network_test_pickup", _config_real, "0.0", "HALO_NETWORK_TEST_PICKUP", _environment_value, _platform_all,
+ 		"This many seconds into an automated test game the host stands its last\n"
+ 		"player on a weapon, which a joining player then picks up; 0 never." },
++	{ "debug.network_test_grenades", _config_real, "0.0", "HALO_NETWORK_TEST_GRENADES", _environment_value, _platform_all,
++		"This many seconds into an automated test game the host gives its last\n"
++		"player two grenades of each kind, as picking some up would (a console's\n"
++		"player then throws them with its own pad); 0 never." },
+ 	{ "debug.network_test_chat", _config_real, "0.0", "HALO_NETWORK_TEST_CHAT", _environment_value, _platform_all,
+ 		"This many seconds into an automated test game each machine's player\n"
+ 		"says a chat line to everyone, then to the team and to the vehicle (the\n"
+diff --git a/source/game/player_control.c b/source/game/player_control.c
+index 58d5211f..ba629e19 100644
+--- a/source/game/player_control.c
++++ b/source/game/player_control.c
+@@ -213,6 +213,9 @@ symbols in this file:
+ #include "passenger_camera.h" /* port: port/linux/game/passenger_camera.c; after the limit2d alias above */
+ #include "network_coop.h" /* port: port/linux/game/network_coop.c */
+ 
++/* port: see handle_one_player_input */
++extern void ps2_link_host_after_control(void) __attribute__((weak));
++
+ /* ---------- constants */
+ 
+ enum control_button
+@@ -811,6 +814,13 @@ static void handle_one_player_input(
+ 	player->control_flags = input.unit_control_flags;
+ 	player->throttle = input.throttle;
+ 	player->primary_trigger = input.primary_trigger;
++	/* port: a console's pad (port/linux/game/ps2_link_host.c) takes the local player's control before the action is
++	queued for the host, or the host would be sent the companion's idle input (the weak reference is null where the
++	hook does not exist: the console's own build) */
++	if (local_player_index == 0 && ps2_link_host_after_control)
++	{
++		ps2_link_host_after_control();
++	}
+ 	match_assert_valid_real(
+ 		"c:\\halo\\SOURCE\\game\\player_control.c",
+ 		0x351,

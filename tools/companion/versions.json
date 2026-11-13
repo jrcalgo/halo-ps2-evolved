@@ -1,0 +1,6 @@
+[
+  {"version": 44, "base": "1519c65facbb068e44b956da2769198a83a17847",
+   "note": "upstream OpenCE main, 2026-11-13; the most listed version"},
+  {"version": 41, "base": "26aa36a93b75ea9330192be7c54275409d434f86",
+   "note": "upstream OpenCE 2026-11-03, the last build before network version 42"}
+]

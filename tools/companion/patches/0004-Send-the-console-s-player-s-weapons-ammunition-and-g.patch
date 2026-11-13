@@ -1,0 +1,79 @@
+From b7cbd63df0b7ea3900c61c26eebfa1cb2c5bc167 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 05:46:01 -0500
+Subject: [PATCH 4/8] Send the console's player's weapons, ammunition and
+ grenades to the console.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit 3cf0d08ddf5fff0efc9d54bc50baa947e9a1af9d)
+---
+ port/linux/game/ps2_link_host.c | 35 +++++++++++++++++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 0d712cb1..6baf22a3 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -15,6 +15,8 @@ back down the link.
+ #include "networking/network_server_manager.h"
+ #include "interface/player_ui.h"
+ #include "effects/player_effects.h"
++#include "items/weapons.h"
++#include "units/units.h"
+ #include "main/main.h"
+ 
+ #include "../src/p2p.h"
+@@ -39,6 +41,7 @@ back down the link.
+ #define PS2_SELF 72
+ #define PS2_WORLD_OBJECTS 74
+ #define PS2_DAMAGE 75
++#define PS2_LOADOUT 76
+ #define PS2_WORLD_OBJECTS_MAX 90
+ #define PS2_ROWS 32
+ 
+@@ -535,6 +538,37 @@ static void send_damage(short local_player_index)
+ 	ps2_link_io_send(PS2_DAMAGE, payload, (int)sizeof payload);
+ }
+ 
++/* What the console's player carries: the weapon slot in hand, each slot's weapon by its tag's name hash (0 for none) with
++ * its rounds and heat, and the grenades. The console's own unit takes it over (hcu_online_runtime.c), as the host has
++ * applied the game's rules (pickups, drops, ammo, reloads). */
++static void send_loadout(struct player_datum *player)
++{
++	static unsigned s_serial;
++	unsigned char payload[55];
++	struct unit_datum *unit = player->unit_index == NONE ? NULL : unit_try_and_get(player->unit_index);
++	int slot;
++	if (!unit) return;
++	memset(payload, 0, sizeof payload);
++	put_u32(payload, ++s_serial);
++	payload[4] = (unsigned char)(char)unit->unit.current_weapon_index;
++	payload[5] = (unsigned char)unit->unit.grenade_counts[0];
++	payload[6] = (unsigned char)unit->unit.grenade_counts[1];
++	for (slot = 0; slot < 4; ++slot) {
++		unsigned char *row = payload + 7 + slot * 12;
++		struct weapon_datum *weapon = slot < MAXIMUM_WEAPONS_PER_UNIT && unit->unit.weapon_object_indices[slot] != NONE ?
++			weapon_try_and_get(unit->unit.weapon_object_indices[slot]) : NULL;
++		const char *name = weapon ? tag_get_name(weapon->definition_index) : NULL;
++		if (!name) continue;
++		put_u32(row, tag_name_hash(name));
++		row[4] = (unsigned char)((unsigned short)weapon->weapon.magazines[0].rounds_loaded >> 8);
++		row[5] = (unsigned char)weapon->weapon.magazines[0].rounds_loaded;
++		row[6] = (unsigned char)((unsigned short)weapon->weapon.magazines[0].rounds_total >> 8);
++		row[7] = (unsigned char)weapon->weapon.magazines[0].rounds_total;
++		put_f32(row + 8, weapon->weapon.heat);
++	}
++	ps2_link_io_send(PS2_LOADOUT, payload, (int)sizeof payload);
++}
++
+ static void send_self(void)
+ {
+ 	unsigned char payload[45];
+@@ -571,6 +605,7 @@ static void send_self(void)
+ 		}
+ 		ps2_link_io_send(PS2_SELF, payload, (int)sizeof payload);
+ 		send_damage(player->local_player_index);
++		send_loadout(player);
+ 		return;
+ 	}
+ }

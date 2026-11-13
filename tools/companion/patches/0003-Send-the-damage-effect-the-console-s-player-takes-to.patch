@@ -1,0 +1,176 @@
+From 4e5a2ed50255f667ba798082d06bae7d8d047a4f Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 04:42:10 -0500
+Subject: [PATCH 3/8] Send the damage effect the console's player takes to the
+ console, and play one it is sent.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit 7398cd2c1a76b7c6e0864b24924d0a81535c0a3f)
+---
+ port/linux/game/ps2_link_host.c | 28 ++++++++++++++++++
+ source/effects/player_effects.c | 50 +++++++++++++++++++++++++++++++++
+ source/effects/player_effects.h | 16 +++++++++++
+ 3 files changed, 94 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index ac9322ef..0d712cb1 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -14,6 +14,7 @@ back down the link.
+ #include "networking/network_game_manager.h"
+ #include "networking/network_server_manager.h"
+ #include "interface/player_ui.h"
++#include "effects/player_effects.h"
+ #include "main/main.h"
+ 
+ #include "../src/p2p.h"
+@@ -37,6 +38,7 @@ back down the link.
+ #define PS2_OBJECTS 70
+ #define PS2_SELF 72
+ #define PS2_WORLD_OBJECTS 74
++#define PS2_DAMAGE 75
+ #define PS2_WORLD_OBJECTS_MAX 90
+ #define PS2_ROWS 32
+ 
+@@ -508,6 +510,31 @@ static void send_world_objects(void)
+ 	ps2_link_io_send(PS2_WORLD_OBJECTS, payload, at);
+ }
+ 
++/* The damage effect the console's player took since the last packet: its damage effect tag by name hash (the console's
++ * tag table is not in this machine's order), how strong, where from, and which of the four indicators lit. The console
++ * plays it through the engine's own player effects (flash, shake, rumble, indicators). */
++static void send_damage(short local_player_index)
++{
++	static unsigned long s_sent_serial;
++	struct player_effect_port_event event;
++	unsigned long serial = player_effect_port_last_event(local_player_index, &event);
++	unsigned char payload[29];
++	const char *name;
++	if (!serial || serial == s_sent_serial) return;
++	s_sent_serial = serial;
++	name = event.definition_index == NONE ? NULL : tag_get_name(event.definition_index);
++	if (!name) return;
++	put_u32(payload, (unsigned)serial);
++	put_u32(payload + 4, tag_name_hash(name));
++	put_f32(payload + 8, event.scale);
++	put_f32(payload + 12, event.total_damage);
++	put_f32(payload + 16, event.direction.i);
++	put_f32(payload + 20, event.direction.j);
++	put_f32(payload + 24, event.direction.k);
++	payload[28] = event.indicators;
++	ps2_link_io_send(PS2_DAMAGE, payload, (int)sizeof payload);
++}
++
+ static void send_self(void)
+ {
+ 	unsigned char payload[45];
+@@ -543,6 +570,7 @@ static void send_self(void)
+ 			put_f32(payload + 41, shields);
+ 		}
+ 		ps2_link_io_send(PS2_SELF, payload, (int)sizeof payload);
++		send_damage(player->local_player_index);
+ 		return;
+ 	}
+ }
+diff --git a/source/effects/player_effects.c b/source/effects/player_effects.c
+index 8f2dddc2..86d4de77 100644
+--- a/source/effects/player_effects.c
++++ b/source/effects/player_effects.c
+@@ -1275,6 +1275,40 @@ static void player_effect_update_camera_impulse(
+ 	return;
+ }
+ 
++/* port: the damage effect a local player last took, for the PS2 companion (port/linux/game/ps2_link_host.c) to
++send its console, and the call that plays one the console was sent. The console runs no damage of its own online. */
++static struct player_effect_port_event s_port_events[MAXIMUM_NUMBER_OF_LOCAL_PLAYERS];
++
++unsigned long player_effect_port_last_event(
++	short local_player_index,
++	struct player_effect_port_event *event)
++{
++	if (local_player_index < 0 || local_player_index >= MAXIMUM_NUMBER_OF_LOCAL_PLAYERS)
++		return 0;
++	if (event) *event = s_port_events[local_player_index];
++	return s_port_events[local_player_index].serial;
++}
++
++void player_effect_port_apply_event(
++	long player_index,
++	struct player_effect_port_event const *event)
++{
++	struct damage_data damage;
++	short local_player_index = player_get(player_index)->local_player_index;
++	short index;
++
++	if (local_player_index == NONE || event->definition_index == NONE)
++		return;
++	damage_data_new(&damage, event->definition_index);
++	player_effect_start(player_index, &damage, &event->direction, event->scale, event->total_damage);
++	{
++		struct player_effect_datum *effect = player_effect_get(local_player_index);
++		for (index = 0; index < NUMBER_OF_DAMAGE_INDICATORS; index++)
++			if (event->indicators & (1 << index))
++				effect->damage_indicator_ticks[index] = 1;
++	}
++}
++
+ void player_effect_start(
+ 	long player_index,
+ 	struct damage_data const *damage,
+@@ -1294,6 +1328,13 @@ void player_effect_start(
+ 			damage_effect_definition_get(damage->definition_index);
+ 		struct player_effect_datum *effect = player_effect_get(local_player_index);
+ 
++		s_port_events[local_player_index].serial++;
++		s_port_events[local_player_index].definition_index = damage->definition_index;
++		s_port_events[local_player_index].scale = scale;
++		s_port_events[local_player_index].total_damage = total_damage;
++		s_port_events[local_player_index].direction = *direction;
++		s_port_events[local_player_index].indicators = 0;
++
+ 		player_effect_update_screen_flash(
+ 			local_player_index,
+ 			effect,
+@@ -1401,6 +1442,15 @@ void player_effect_start(
+ 		}
+ 	}
+ 
++	if (local_player_index != NONE)
++	{
++		struct player_effect_datum *effect = player_effect_get(local_player_index);
++		short index;
++		for (index = 0; index < NUMBER_OF_DAMAGE_INDICATORS; index++)
++			if (effect->damage_indicator_ticks[index])
++				s_port_events[local_player_index].indicators |= (byte)(1 << index);
++	}
++
+ 	unlock_global_random_seed();
+ 
+ 	return;
+diff --git a/source/effects/player_effects.h b/source/effects/player_effects.h
+index 3688fe75..28c2466a 100644
+--- a/source/effects/player_effects.h
++++ b/source/effects/player_effects.h
+@@ -82,6 +82,22 @@ void player_effect_get_screen_flash(
+ void player_effect_get_camera_effect_matrix(
+ 	short local_player_index,
+ 	real_matrix4x3 *matrix);
++/* port: a damage effect a local player took (see player_effects.c) */
++struct player_effect_port_event
++{
++	unsigned long serial;
++	long definition_index;
++	real scale;
++	real total_damage;
++	real_vector3d direction;
++	byte indicators;
++};
++unsigned long player_effect_port_last_event(
++	short local_player_index,
++	struct player_effect_port_event *event);
++void player_effect_port_apply_event(
++	long player_index,
++	struct player_effect_port_event const *event);
+ void player_effect_start(
+ 	long player_index,
+ 	struct damage_data const *damage,

@@ -1,0 +1,1290 @@
+From 415bd3378a90d3de3b6a878129ec4c5353446463 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 04:04:17 -0500
+Subject: [PATCH 2/8] Add the PS2 link host: the companion that joins a game
+ for a console and streams its players, objects and scores.
+
+The host sends the player table, the self state, the game type's scores, and a nearest-first list of vehicles,
+weapons, equipment and projectiles (10 Hz, 32 at most, definitions named by tag-name hash because the console's
+tag table is not in this machine's order). A direct row (HALO_PS2_LINK_INVITE) joins a private game the public
+lobby does not list.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit 12ccab4a515e2868a4da2f100f9109a1d7a2c675)
+---
+ port/linux/game/ps2_link_host.c            | 902 +++++++++++++++++++++
+ port/linux/src/posix_ps2_link.c            | 253 ++++++
+ port/linux/src/ps2_link_io.h               |  13 +
+ source/networking/network_client_manager.c |  41 +-
+ source/networking/network_client_manager.h |   3 +
+ 5 files changed, 1211 insertions(+), 1 deletion(-)
+ create mode 100644 port/linux/game/ps2_link_host.c
+ create mode 100644 port/linux/src/posix_ps2_link.c
+ create mode 100644 port/linux/src/ps2_link_io.h
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+new file mode 100644
+index 00000000..ac9322ef
+--- /dev/null
++++ b/port/linux/game/ps2_link_host.c
+@@ -0,0 +1,902 @@
++/*
++The PS2's companion inside this client. The console is not a peer of the
++session. This process browses the public lobby, joins the selected invite
++with the same calls the server browser uses, and sends that game's players
++back down the link.
++*/
++#include "cseries.h"
++#include "game/game.h"
++#include "game/game_engine.h"
++#include "game/players.h"
++#include "objects/objects.h"
++#include "networking/network_client_manager.h"
++#include "networking/network_game_globals.h"
++#include "networking/network_game_manager.h"
++#include "networking/network_server_manager.h"
++#include "interface/player_ui.h"
++#include "main/main.h"
++
++#include "../src/p2p.h"
++#include "../src/ps2_link_io.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <math.h>
++
++#define PS2_LINK_PORT 6467
++#define PS2_HELLO 1
++#define PS2_CONTROL 7
++#define PS2_LIST 3
++#define PS2_JOIN 4
++#define PS2_WELCOME 64
++#define PS2_STATUS 65
++#define PS2_GAMES 66
++#define PS2_LOAD 67
++#define PS2_SCORES 73
++#define PS2_OBJECTS 70
++#define PS2_SELF 72
++#define PS2_WORLD_OBJECTS 74
++#define PS2_WORLD_OBJECTS_MAX 90
++#define PS2_ROWS 32
++
++extern boolean network_damage_killer_score(long player_index, long *score);
++extern char *tag_get_name(long tag_index);
++extern void posix_random_bytes(void *buffer, unsigned long size);
++
++/* The radar calls this when the PS2 bitmap queue is linked. Here the HUD
++ * draws its own blips, so the request is unused. */
++void halo_ps2_bitmap_request_motion_marker(
++	float x, float y, float radius,
++	float red, float green, float blue, float alpha, int subtract)
++{
++	(void)x; (void)y; (void)radius;
++	(void)red; (void)green; (void)blue; (void)alpha; (void)subtract;
++}
++
++void halo_ps2_bitmap_request_motion_texture(
++	long bitmap_tag_index,
++	float x0, float y0, float x1, float y1,
++	float u_left, float v_top, float u_right, float v_bottom,
++	float red, float green, float blue, float alpha,
++	int kind, float disc_x, float disc_y, float disc_radius)
++{
++	(void)bitmap_tag_index;
++	(void)x0; (void)y0; (void)x1; (void)y1;
++	(void)u_left; (void)v_top; (void)u_right; (void)v_bottom;
++	(void)red; (void)green; (void)blue; (void)alpha;
++	(void)kind; (void)disc_x; (void)disc_y; (void)disc_radius;
++}
++
++static int s_active;
++static int s_browsing;
++static int s_client_ready;
++static int s_join_sent;
++static int s_player_added;
++static int s_team_set;
++static float s_player_wait;
++static float s_tunnel_wait;
++static float s_retry_at;
++static int s_joining;
++static int s_joined;
++static int s_loaded;
++static int s_resumed;
++static int s_row_count;
++static unsigned s_join_id;
++static unsigned char s_join_identifier[6];
++static int s_join_direct;
++static char s_join_name[32];
++static char s_join_map[32];
++static char s_join_mode[24];
++static int s_join_teams;
++static unsigned char s_join_engine;
++static char s_token[16];
++static float s_score_wait;
++static float s_snapshot_wait;
++static unsigned s_world_serial;
++static unsigned s_object_world_serial;
++static float s_lobby_wait;
++static unsigned char s_control[32];
++static int s_have_control;
++static float s_control_age;
++static unsigned s_control_applied_tick = 0xffffffffu;
++static int s_listen_port;
++static float s_listen_retry_wait;
++
++struct ps2_row
++{
++	unsigned id;
++	char invite[80];
++	char name[32];
++	char map[32];
++	char mode[24];
++	unsigned char players, most, teams;
++	unsigned char engine;
++	unsigned char identifier[6];
++	unsigned char direct;
++};
++
++static struct ps2_row s_rows[PS2_ROWS];
++
++static unsigned crc32_identifier(const unsigned char identifier[6])
++{
++	unsigned crc = 0xFFFFFFFFu;
++	int i, bit;
++	for (i = 0; i < 6; ++i) {
++		crc ^= identifier[i];
++		for (bit = 0; bit < 8; bit++)
++			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++	}
++	return ~crc;
++}
++
++static void put_str(unsigned char *dst, int *at, int cap, const char *text)
++{
++	int n = 0;
++	if (!text)
++		text = "";
++	while (text[n] && n < 31)
++		n++;
++	if (*at + 1 + n > cap)
++		return;
++	dst[(*at)++] = (unsigned char)n;
++	memcpy(dst + *at, text, (size_t)n);
++	*at += n;
++}
++
++static int rd_str(const unsigned char *p, int len, int at, char *dst, int cap)
++{
++	int n, i, keep;
++	if (at >= len)
++		return at;
++	n = p[at];
++	if (at + 1 + n > len)
++		return at;
++	keep = n < cap - 1 ? n : cap - 1;
++	for (i = 0; i < keep; i++) {
++		unsigned char c = p[at + 1 + i];
++		if (c < 0x20 || c > 0x7e)
++			c = '?';
++		dst[i] = (char)c;
++	}
++	dst[keep] = 0;
++	return at + 1 + n;
++}
++
++static void fold_map(const char *raw, char *dst, int cap)
++{
++	const char *slash = raw;
++	const char *at;
++	int n, i;
++	while (*slash) {
++		if (*slash == '\\' || *slash == '/')
++			raw = slash + 1;
++		slash++;
++	}
++	at = strchr(raw, '@');
++	n = at ? (int)(at - raw) : (int)strlen(raw);
++	if (n >= cap)
++		n = cap - 1;
++	for (i = 0; i < n; i++) {
++		char c = raw[i];
++		if (c >= 'A' && c <= 'Z')
++			c = (char)(c - 'A' + 'a');
++		dst[i] = c;
++	}
++	dst[n] = 0;
++}
++
++static int installed_map(const char *map)
++{
++	static const char *const maps[] = {
++		"beavercreek", "sidewinder", "damnation", "ratrace", "prisoner",
++		"hangemhigh", "chillout", "carousel", "boardingaction", "bloodgulch",
++		"wizard", "putput", "longest"
++	};
++	int i;
++	for (i = 0; i < (int)(sizeof maps / sizeof maps[0]); i++)
++		if (!strcmp(map, maps[i]))
++			return 1;
++	return 0;
++}
++
++/* The native engine is the authority; a host may advertise a custom variant
++ * name such as SWAT while still running Slayer's networked game engine. */
++static int mode_supported(int engine, int has_teams, int *teams)
++{
++	*teams = has_teams ? 1 : 0;
++	return engine >= game_engine_ctf && engine <= game_engine_race;
++}
++
++static void refresh_rows(void)
++{
++	struct p2p_listing listed[256];
++	int count, i, kept = 0;
++	count = p2p_lobby_games(listed, 256);
++	for (i = 0; i < count && kept < PS2_ROWS; i++) {
++		char map[32], mode[24];
++		int teams = 0;
++		unsigned id;
++		fold_map(listed[i].map, map, (int)sizeof map);
++		snprintf(mode, sizeof mode, "%s", listed[i].gametype);
++		if (listed[i].network_version != HALO_PORT_NETWORK_VERSION) {
++			platform_log("OpenCE link: skipped %s map=%s mode=%s version=%u",
++				listed[i].name, map, mode, listed[i].network_version);
++			continue;
++		}
++		if (!installed_map(map) ||
++			!mode_supported(listed[i].engine_type, listed[i].has_teams, &teams)) {
++			platform_log("OpenCE link: skipped %s map=%s mode=%s teams=%d",
++				listed[i].name, map, mode, listed[i].has_teams);
++			continue;
++		}
++		if (!listed[i].open || listed[i].failed || !listed[i].invite[0] ||
++			listed[i].player_count == 0 || listed[i].player_count > 16 ||
++			listed[i].maximum_player_count == 0 ||
++			listed[i].maximum_player_count > 16 ||
++			listed[i].player_count >= listed[i].maximum_player_count)
++			continue;
++		id = crc32_identifier(listed[i].identifier);
++		memset(&s_rows[kept], 0, sizeof s_rows[kept]);
++		s_rows[kept].id = id;
++		snprintf(s_rows[kept].invite, sizeof s_rows[kept].invite, "%s", listed[i].invite);
++		snprintf(s_rows[kept].name, sizeof s_rows[kept].name, "%s", listed[i].name);
++		snprintf(s_rows[kept].map, sizeof s_rows[kept].map, "%s", map);
++		snprintf(s_rows[kept].mode, sizeof s_rows[kept].mode, "%s", mode);
++		s_rows[kept].players = listed[i].player_count;
++		s_rows[kept].most = listed[i].maximum_player_count;
++		s_rows[kept].teams = (unsigned char)teams;
++		s_rows[kept].engine = listed[i].engine_type;
++		memcpy(s_rows[kept].identifier, listed[i].identifier, 6);
++		kept++;
++	}
++	{
++		/* A private host (a LAN or test game) the public lobby does not list: HALO_PS2_LINK_INVITE is its invite,
++		 * HALO_PS2_LINK_DIRECT_MAP its map. The row is joined as it is, without the lobby's checks. */
++		const char *invite = getenv("HALO_PS2_LINK_INVITE");
++		const char *direct_map = getenv("HALO_PS2_LINK_DIRECT_MAP");
++		if (invite && invite[0] && kept < PS2_ROWS && strlen(invite) < sizeof s_rows[0].invite) {
++			memset(&s_rows[kept], 0, sizeof s_rows[kept]);
++			s_rows[kept].id = 0xD1EC0001u;
++			snprintf(s_rows[kept].invite, sizeof s_rows[kept].invite, "%s", invite);
++			snprintf(s_rows[kept].name, sizeof s_rows[kept].name, "DIRECT GAME");
++			snprintf(s_rows[kept].map, sizeof s_rows[kept].map, "%s",
++				direct_map && direct_map[0] ? direct_map : "bloodgulch");
++			snprintf(s_rows[kept].mode, sizeof s_rows[kept].mode, "Slayer");
++			s_rows[kept].players = 1;
++			s_rows[kept].most = 16;
++			s_rows[kept].engine = (unsigned char)game_engine_slayer;
++			s_rows[kept].direct = 1;
++			kept++;
++		}
++	}
++	s_row_count = kept;
++	platform_log("OpenCE link: lobby has %d games, %d for this console", count, kept);
++	for (i = 0; i < kept; i++)
++		platform_log("OpenCE link: %s | %s | %s | %u/%u | invite=%s",
++			s_rows[i].name, s_rows[i].map, s_rows[i].mode,
++			s_rows[i].players, s_rows[i].most, s_rows[i].invite[0] ? "yes" : "no");
++}
++
++static void send_status(const char *text)
++{
++	unsigned char payload[40];
++	int at = 0;
++	put_str(payload, &at, (int)sizeof payload, text);
++	ps2_link_io_send(PS2_STATUS, payload, at);
++}
++
++static void send_games(void)
++{
++	unsigned char payload[4096];
++	int at = 1, i;
++	char count_text[16];
++	payload[0] = (unsigned char)s_row_count;
++	for (i = 0; i < s_row_count; i++) {
++		payload[at++] = (unsigned char)(s_rows[i].id >> 24);
++		payload[at++] = (unsigned char)(s_rows[i].id >> 16);
++		payload[at++] = (unsigned char)(s_rows[i].id >> 8);
++		payload[at++] = (unsigned char)s_rows[i].id;
++		payload[at++] = s_rows[i].players;
++		payload[at++] = s_rows[i].most;
++		put_str(payload, &at, (int)sizeof payload, s_rows[i].name);
++		put_str(payload, &at, (int)sizeof payload, s_rows[i].map);
++		put_str(payload, &at, (int)sizeof payload, s_rows[i].mode);
++	}
++	for (i = 0; i < s_row_count; i++)
++		payload[at++] = 2;
++	for (i = 0; i < s_row_count; i++)
++		payload[at++] = s_rows[i].engine;
++	for (i = 0; i < s_row_count; i++)
++		payload[at++] = s_rows[i].teams;
++	snprintf(count_text, sizeof count_text, "%d GAMES", s_row_count);
++	send_status(count_text);
++	if (ps2_link_io_send(PS2_GAMES, payload, at) != 0)
++		platform_log("OpenCE link: the game list did not go out (%d bytes, %d games)", at, s_row_count);
++}
++
++static void send_welcome(void)
++{
++	unsigned char payload[24];
++	int at = 0;
++	payload[at++] = 2;
++	put_str(payload, &at, (int)sizeof payload, "ps2-directory");
++	ps2_link_io_send(PS2_WELCOME, payload, at);
++}
++
++static void send_load(void)
++{
++	unsigned char payload[96];
++	int at = 0;
++	put_str(payload, &at, (int)sizeof payload, s_join_map);
++	put_str(payload, &at, (int)sizeof payload, s_join_mode);
++	payload[at++] = (unsigned char)s_join_teams;
++	payload[at++] = 0;
++	put_str(payload, &at, (int)sizeof payload, s_token);
++	payload[at++] = s_join_engine;
++	ps2_link_io_send(PS2_LOAD, payload, at);
++	platform_log("OpenCE link: load %s %s token=%s", s_join_map, s_join_mode, s_token);
++}
++
++static void ascii_name(const wchar_t *wide, char *dst, int cap)
++{
++	int i;
++	for (i = 0; i < cap - 1 && wide && wide[i]; i++) {
++		unsigned int c = (unsigned int)wide[i];
++		dst[i] = (c >= 32 && c < 127) ? (char)c : '?';
++	}
++	dst[i] = 0;
++	if (!dst[0])
++		snprintf(dst, (size_t)cap, "PLAYER");
++}
++
++static void put_f32(unsigned char *dst, float value)
++{
++	unsigned int bits;
++	memcpy(&bits, &value, 4);
++	dst[0] = (unsigned char)(bits >> 24);
++	dst[1] = (unsigned char)(bits >> 16);
++	dst[2] = (unsigned char)(bits >> 8);
++	dst[3] = (unsigned char)bits;
++}
++
++static void put_u32(unsigned char *dst, unsigned value)
++{
++	dst[0] = (unsigned char)(value >> 24);
++	dst[1] = (unsigned char)(value >> 16);
++	dst[2] = (unsigned char)(value >> 8);
++	dst[3] = (unsigned char)value;
++}
++
++/* Whole table in one bounded packet: an incomplete TCP frame cannot become a
++ * visible partial world. The PS2 checks the serial before publication. */
++static void send_player_snapshot(void)
++{
++	unsigned char payload[5 + 16 * 36];
++	long index;
++	int count = 0, at = 5;
++	if (!player_data || !game_engine_running()) return;
++	put_u32(payload, ++s_world_serial);
++	for (index = data_next_index(player_data, NONE); index != NONE && count < 16;
++		index = data_next_index(player_data, index)) {
++		struct player_datum *player = player_try_and_get(index);
++		struct object_datum *unit = NULL;
++		unsigned char *row;
++		if (!player || player->quit_out_of_game) continue;
++		if (player->unit_index != NONE)
++			unit = object_try_and_get(player->unit_index);
++		row = payload + at;
++		memset(row, 0, 36);
++		put_u32(row, unit ? (unsigned)player->unit_index : 0xffffffffu);
++		row[4] = (unsigned char)(((unit && unit->object.body_vitality > 0.f &&
++			!(unit->object.damage_flags & (1u << _object_dead_bit))) ? 1 : 0) |
++			((player->local_player_index >= 0 ? 1 : 0) << 1));
++		row[5] = (unsigned char)player->team_index;
++		/* A player datum survives its unit's death and respawn. */
++		put_u32(row + 32, (unsigned)index);
++		if (unit) {
++			put_f32(row + 8, unit->object.position.x);
++			put_f32(row + 12, unit->object.position.y);
++			put_f32(row + 16, unit->object.position.z);
++			put_f32(row + 20, (float)atan2(unit->object.forward.j, unit->object.forward.i));
++			put_f32(row + 24, unit->object.body_vitality);
++			put_f32(row + 28, unit->object.shield_vitality);
++		}
++		at += 36;
++		count++;
++	}
++	payload[4] = (unsigned char)count;
++	ps2_link_io_send(PS2_OBJECTS, payload, at);
++}
++
++/* An object tag's name hash (case and the path separator do not count): the console's tag table is not in this
++ * machine's order, so the packet names a definition by it. The PS2 builds the same hash in hcu_online_runtime.c. */
++static unsigned tag_name_hash(const char *name)
++{
++	unsigned crc = 0xFFFFFFFFu;
++	for (; name && *name; name++) {
++		unsigned char c = (unsigned char)*name;
++		int bit;
++		if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
++		if (c == '/') c = '\\';
++		crc ^= c;
++		for (bit = 0; bit < 8; bit++)
++			crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
++	}
++	return ~crc;
++}
++
++/* Renderable actor/item snapshot. Chunks stay below the H6 packet limit and
++ * each complete record preserves the native datum generation. */
++/* The console's link is a TCP stream through an emulated or real PS2 network adapter that stalls the console when it is
++ * flooded: the world list goes at 10 Hz, only the objects the console can draw usefully near its unit, nearest first. */
++#define PS2_WORLD_SEND_EVERY 3
++#define PS2_WORLD_NEAR_MAX 32
++
++struct ps2_world_pick {
++	float distance;
++	long index;
++};
++
++static void send_world_objects(void)
++{
++	unsigned char payload[5 + PS2_WORLD_OBJECTS_MAX * 44];
++	struct ps2_world_pick picks[PS2_WORLD_NEAR_MAX];
++	struct object_iterator iterator;
++	struct object_datum *object;
++	struct object_datum *self = NULL;
++	long index;
++	int count = 0, pick_count = 0, at = 5, i;
++	static int s_calls;
++	if (!game_engine_running()) return;
++	if ((s_calls++ % PS2_WORLD_SEND_EVERY) != 0) return;
++	if (player_data) {
++		for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
++			struct player_datum *player = player_try_and_get(index);
++			if (!player || player->quit_out_of_game || player->local_player_index < 0) continue;
++			if (player->unit_index != NONE) self = object_try_and_get(player->unit_index);
++			break;
++		}
++	}
++	object_iterator_new(&iterator, _object_mask_vehicle | _object_mask_weapon | _object_mask_equipment |
++		_object_mask_projectile, 0);
++	while ((object = (struct object_datum *)object_iterator_next(&iterator)) != NULL) {
++		float dx, dy, dz, d;
++		int slot;
++		/* A carried weapon or a seated passenger has no position of its own. */
++		if (object->object.parent_object_index != NONE) continue;
++		dx = self ? object->object.position.x - self->object.position.x : 0.f;
++		dy = self ? object->object.position.y - self->object.position.y : 0.f;
++		dz = self ? object->object.position.z - self->object.position.z : 0.f;
++		d = dx * dx + dy * dy + dz * dz;
++		if (pick_count < PS2_WORLD_NEAR_MAX) {
++			slot = pick_count++;
++		} else {
++			int worst = 0;
++			for (i = 1; i < pick_count; ++i)
++				if (picks[i].distance > picks[worst].distance) worst = i;
++			if (picks[worst].distance <= d) continue;
++			slot = worst;
++		}
++		picks[slot].distance = d;
++		picks[slot].index = iterator.index;
++	}
++	put_u32(payload, ++s_object_world_serial);
++	for (i = 0; i < pick_count && count < PS2_WORLD_OBJECTS_MAX; ++i) {
++		unsigned char *row = payload + at;
++		object = object_try_and_get(picks[i].index);
++		if (!object) continue;
++		memset(row, 0, 44);
++		put_u32(row, (unsigned)picks[i].index);
++		put_u32(row + 4, (unsigned)(DATUM_INDEX_TO_IDENTIFIER(picks[i].index) & 0xffff));
++		put_u32(row + 8, (unsigned)tag_name_hash(tag_get_name(object->definition_index)));
++		row[12] = (unsigned char)((unsigned short)object->object.type >> 8);
++		row[13] = (unsigned char)object->object.type;
++		row[14] = (unsigned char)(object->object.render_flags >> 8);
++		row[15] = (unsigned char)object->object.render_flags;
++		put_f32(row + 16, object->object.position.x);
++		put_f32(row + 20, object->object.position.y);
++		put_f32(row + 24, object->object.position.z);
++		put_f32(row + 28, (float)atan2(object->object.forward.j, object->object.forward.i));
++		put_f32(row + 32, object->object.scale > 0.f ? object->object.scale : 1.f);
++		put_f32(row + 36, object->object.body_vitality > 0.f ? object->object.body_vitality : 0.f);
++		put_f32(row + 40, object->object.shield_vitality > 0.f ? object->object.shield_vitality : 0.f);
++		at += 44;
++		count++;
++	}
++	payload[4] = (unsigned char)count;
++	ps2_link_io_send(PS2_WORLD_OBJECTS, payload, at);
++}
++
++static void send_self(void)
++{
++	unsigned char payload[45];
++	long index;
++	if (!player_data || !game_engine_running()) return;
++	for (index = data_next_index(player_data, NONE); index != NONE;
++		index = data_next_index(player_data, index)) {
++		struct player_datum *player = player_try_and_get(index);
++		struct object_datum *unit;
++		float health, shields;
++		if (!player || player->quit_out_of_game || player->local_player_index < 0)
++			continue;
++		unit = player->unit_index == NONE ? NULL : object_try_and_get(player->unit_index);
++		memset(payload, 0, sizeof payload);
++		put_u32(payload, s_control_applied_tick);
++		if (unit) {
++			struct object_datum *parent = unit->object.parent_object_index == NONE ?
++				NULL : object_try_and_get(unit->object.parent_object_index);
++			payload[4] = unit->object.body_vitality > 0.f &&
++				!(unit->object.damage_flags & (1u << _object_dead_bit)) ? 1 : 0;
++			if (parent && parent->object.type == _object_type_vehicle)
++				payload[4] |= 2;
++			put_f32(payload + 5, unit->object.position.x);
++			put_f32(payload + 9, unit->object.position.y);
++			put_f32(payload + 13, unit->object.position.z);
++			put_f32(payload + 17, unit->object.translational_velocity.i);
++			put_f32(payload + 21, unit->object.translational_velocity.j);
++			put_f32(payload + 25, unit->object.translational_velocity.k);
++			put_f32(payload + 29, (float)atan2(unit->object.forward.j, unit->object.forward.i));
++			health = unit->object.body_vitality > 0.f ? unit->object.body_vitality : 0.f;
++			shields = unit->object.shield_vitality > 0.f ? unit->object.shield_vitality : 0.f;
++			put_f32(payload + 37, health);
++			put_f32(payload + 41, shields);
++		}
++		ps2_link_io_send(PS2_SELF, payload, (int)sizeof payload);
++		return;
++	}
++}
++
++static void send_scores(void)
++{
++	unsigned char payload[700];
++	long index;
++	int at = 1, count = 0;
++	if (!player_data)
++		return;
++	payload[0] = 0;
++	for (index = data_next_index(player_data, NONE); index != NONE && count < 16;
++		index = data_next_index(player_data, index)) {
++		struct player_datum *player = player_try_and_get(index);
++		struct object_datum *unit;
++		char name[16];
++		long score = 0;
++		float x = 0.f, y = 0.f, z = 0.f;
++		int local;
++		if (!player || player->quit_out_of_game)
++			continue;
++		ascii_name(player->name, name, (int)sizeof name);
++		/* the game type's own score for the player (what the host's own scoreboard shows) */
++		if (game_engine && game_engine->get_player_score)
++			score = game_engine->get_player_score(index, _get_score_individual);
++		local = player->local_player_index >= 0;
++		if (local && !name[0])
++			snprintf(name, sizeof name, "PS2");
++		if (player->unit_index != NONE) {
++			unit = object_try_and_get(player->unit_index);
++			if (unit) {
++				x = unit->object.position.x;
++				y = unit->object.position.y;
++				z = unit->object.position.z;
++			}
++		}
++		put_str(payload, &at, (int)sizeof payload, name);
++		payload[at++] = (unsigned char)((unsigned long)score >> 24);
++		payload[at++] = (unsigned char)((unsigned long)score >> 16);
++		payload[at++] = (unsigned char)((unsigned long)score >> 8);
++		payload[at++] = (unsigned char)score;
++		payload[at++] = (unsigned char)(player->team_index & 0xFF);
++		payload[at++] = (unsigned char)(local ? 1 : 0);
++		put_f32(payload + at, x); at += 4;
++		put_f32(payload + at, y); at += 4;
++		put_f32(payload + at, z); at += 4;
++		count++;
++	}
++	payload[0] = (unsigned char)count;
++	ps2_link_io_send(PS2_SCORES, payload, at);
++}
++
++static struct ps2_row *find_row(unsigned id)
++{
++	int i;
++	for (i = 0; i < s_row_count; i++)
++		if (s_rows[i].id == id)
++			return &s_rows[i];
++	return NULL;
++}
++
++static void begin_join(struct ps2_row *row)
++{
++	struct p2p_listing current[256];
++	int count, i, valid = 0;
++	unsigned int noise;
++	count = row->direct ? 0 : p2p_lobby_games(current, 256);
++	if (row->direct) valid = 1;
++	for (i = 0; i < count; ++i) {
++		char map[32];
++		if (memcmp(current[i].identifier, row->identifier, 6) != 0) continue;
++		fold_map(current[i].map, map, (int)sizeof map);
++		valid = current[i].network_version == HALO_PORT_NETWORK_VERSION &&
++			!strcmp(map, row->map) && !strcmp(current[i].gametype, row->mode) &&
++			current[i].open && !current[i].failed && current[i].invite[0] &&
++			current[i].has_teams == row->teams &&
++			current[i].engine_type == row->engine &&
++			current[i].player_count > 0 && current[i].player_count <= 16 &&
++			current[i].maximum_player_count > 0 &&
++			current[i].maximum_player_count <= 16 &&
++			current[i].player_count < current[i].maximum_player_count;
++		if (valid) snprintf(row->invite, sizeof row->invite, "%s", current[i].invite);
++		break;
++	}
++	if (!valid) {
++		send_status("THAT GAME IS NO LONGER JOINABLE");
++		refresh_rows();
++		return;
++	}
++	if (!row->invite[0]) {
++		send_status("THAT GAME HAS NO INVITE");
++		return;
++	}
++	if (!p2p_join_invite(row->invite)) {
++		send_status("THAT GAME HAS NO INVITE");
++		return;
++	}
++	s_join_id = row->id;
++	memcpy(s_join_identifier, row->identifier, 6);
++	s_join_direct = row->direct;
++	snprintf(s_join_name, sizeof s_join_name, "%s", row->name);
++	snprintf(s_join_map, sizeof s_join_map, "%s", row->map);
++	snprintf(s_join_mode, sizeof s_join_mode, "%s", row->mode);
++	s_join_teams = row->teams;
++	s_join_engine = row->engine;
++	posix_random_bytes(&noise, sizeof noise);
++	snprintf(s_token, sizeof s_token, "hcu%08x", noise);
++	s_joining = 1;
++	s_joined = 0;
++	s_loaded = 0;
++	s_resumed = 0;
++	s_have_control = 0;
++	s_control_applied_tick = 0xffffffffu;
++	s_join_sent = 0;
++	s_player_added = 0;
++	s_team_set = 0;
++	s_player_wait = 0.f;
++	s_client_ready = 0;
++	s_tunnel_wait = 0.f;
++	s_retry_at = 1.5f;
++	s_score_wait = 0.f;
++	s_snapshot_wait = 0.f;
++	send_status("JOINING");
++	platform_log("OpenCE link: joining %s's game (%s)", s_join_name, s_join_map);
++}
++
++static void on_hello(const unsigned char *payload, int len)
++{
++	char name[32], token[32];
++	int at;
++	if (len < 1)
++		return;
++	at = rd_str(payload, len, 1, name, (int)sizeof name);
++	at = rd_str(payload, len, at, token, (int)sizeof token);
++	(void)at;
++	send_welcome();
++	if (s_token[0] && token[0] && !strcmp(token, s_token)) {
++		s_resumed = 1;
++		platform_log("OpenCE link: resumed %s", s_token);
++		if (game_engine_running()) {
++			send_scores();
++			send_player_snapshot();
++			send_world_objects();
++			send_self();
++		}
++		return;
++	}
++	s_resumed = 0;
++	refresh_rows();
++	send_games();
++}
++
++static void on_packet(int type, const unsigned char *payload, int len)
++{
++	if (type == PS2_HELLO)
++		on_hello(payload, len);
++	else if (type == PS2_LIST) {
++		if (s_resumed)
++			return;
++		refresh_rows();
++		send_games();
++	} else if (type == PS2_JOIN && len >= 4) {
++		unsigned id = ((unsigned)payload[0] << 24) | ((unsigned)payload[1] << 16) |
++			((unsigned)payload[2] << 8) | payload[3];
++		struct ps2_row *row = find_row(id);
++		if (!row)
++			send_status("THAT GAME IS GONE");
++		else
++			begin_join(row);
++	} else if (type == PS2_CONTROL && len >= 32) {
++		memcpy(s_control, payload, 32);
++		s_have_control = 1;
++		s_control_age = 0.f;
++	}
++}
++
++static float rd_f32(const unsigned char *p)
++{
++	unsigned int bits = ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) |
++		((unsigned)p[2] << 8) | p[3];
++	float value;
++	memcpy(&value, &bits, 4);
++	return value;
++}
++
++void ps2_link_host_after_control(void)
++{
++	struct player_control *control;
++	if (!s_active || !s_have_control || !game_in_progress())
++		return;
++	control = player_control_get(0);
++	if (!ps2_link_io_connected() || s_control_age > 0.2f) {
++		control->control_flags = 0;
++		control->throttle.i = control->throttle.j = 0.f;
++		control->primary_trigger = 0.f;
++		return;
++	}
++	control->control_flags = ((unsigned long)s_control[5] << 24) |
++		((unsigned long)s_control[6] << 16) |
++		((unsigned long)s_control[7] << 8) | s_control[8];
++	control->desired_angles.yaw = rd_f32(s_control + 9);
++	control->desired_angles.pitch = rd_f32(s_control + 13);
++	control->throttle.i = rd_f32(s_control + 17);
++	control->throttle.j = rd_f32(s_control + 21);
++	control->primary_trigger = rd_f32(s_control + 25);
++	control->desired_weapon_index = (short)(signed char)s_control[29];
++	control->desired_grenade_index = (short)(signed char)s_control[30];
++	control->zoom_level = (short)(signed char)s_control[31];
++	s_control_applied_tick = ((unsigned)s_control[0] << 24) |
++		((unsigned)s_control[1] << 16) | ((unsigned)s_control[2] << 8) | s_control[3];
++}
++
++void ps2_link_host_update(boolean main_menu_loaded, real seconds)
++{
++	unsigned char payload[1500];
++	int type = 0, len;
++	(void)main_menu_loaded;
++	s_active = 1;
++	s_control_age += seconds;
++	if (!s_listen_port) {
++		const char *setting = getenv("HALO_PS2_LINK_PORT");
++		char *end = NULL;
++		long chosen = setting ? strtol(setting, &end, 10) : 0;
++		s_listen_port = setting && end && *end == '\0' && chosen > 0 && chosen <= 65535 ?
++			(int)chosen : PS2_LINK_PORT;
++	}
++	if (s_listen_retry_wait > 0.f)
++		s_listen_retry_wait -= seconds;
++	if (s_listen_retry_wait <= 0.f && ps2_link_io_start(s_listen_port) != 0) {
++		platform_log("OpenCE link: port %d is in use", s_listen_port);
++		s_listen_retry_wait = 2.f;
++	}
++	if (!s_browsing) {
++		p2p_lobby_browse(TRUE);
++		s_browsing = 1;
++		platform_log("OpenCE link: browsing the public games");
++	} else if (!s_resumed) {
++		/* The first query can go out before a broker is subscribed. Ask again
++		until the console has taken the list. */
++		s_lobby_wait += seconds;
++		if (s_lobby_wait >= 2.f) {
++			s_lobby_wait = 0.f;
++			p2p_lobby_refresh();
++		}
++	}
++	ps2_link_io_pump();
++	while ((len = ps2_link_io_take(&type, payload, (int)sizeof payload)) >= 0)
++		on_packet(type, payload, len);
++	if (s_joining && !s_joined) {
++		int stage = P2P_JOIN_NONE;
++		char reason[32];
++		/* The game advertisement is the host's own broadcast, which only
++		arrives once the tunnel is up. Joining earlier dials an address that
++		is not reachable and the client is thrown away. */
++		p2p_join_progress(&stage, reason, (int)sizeof reason);
++		if (stage == P2P_JOIN_FAILED) {
++			send_status(reason[0] ? reason : "COULD NOT REACH THAT GAME");
++			s_joining = 0;
++			platform_log("OpenCE link: %s's game did not answer (%s)", s_join_name, reason);
++		} else if (stage == P2P_JOIN_CONNECTED) {
++			s_tunnel_wait += seconds;
++			if (s_tunnel_wait < s_retry_at)
++				;
++			else if (!s_join_sent) {
++				if (!global_network_game_client_get())
++					s_client_ready = 0;
++				if (!s_client_ready) {
++					dispose_global_network_game_server();
++					dispose_global_network_game_client();
++					if (create_global_network_game_client()) {
++						game_connection_set(_game_connection_network_client);
++						player_ui_local_player_joined_multiplayer_game(0);
++						s_client_ready = 1;
++					}
++				}
++				if (s_client_ready && (s_join_direct ? network_game_client_join_first_available_game() :
++					network_game_client_join_identified_game(s_join_identifier))) {
++					s_join_sent = 1;
++					platform_log("OpenCE link: dialing %s's game", s_join_name);
++				}
++			} else if (!global_network_game_client_get()) {
++				platform_log("OpenCE link: %s's game dropped the join, trying again", s_join_name);
++				s_join_sent = 0;
++				s_player_added = 0;
++				s_team_set = 0;
++				s_player_wait = 0.f;
++				s_client_ready = 0;
++				s_retry_at = s_tunnel_wait + 2.f;
++			} else {
++				/* network_client_manager.c: searching 0, joining 1, pregame 2, ingame 3.
++				The lobby screen is what usually asks for the player. This client has
++				no lobby screen, so it asks once the host has admitted the machine. */
++				struct network_game_client *client = global_network_game_client_get();
++				short state = network_game_client_get_state(client, NULL);
++
++				if (!game_engine_running() && (state == 2 || state == 3)) {
++					s_player_wait += seconds;
++					network_game_client_add_player(client, 0);
++					if (!s_player_added) {
++						s_player_added = 1;
++						platform_log("OpenCE link: asked %s for a player", s_join_name);
++					}
++					if (!s_team_set && state == 2 && s_player_wait >= 1.f) {
++						s_player_wait = 0.f;
++						if (network_game_client_set_team(NONE)) {
++							s_team_set = 1;
++							platform_log("OpenCE link: team chosen");
++						}
++					}
++				}
++				if (game_engine_running()) {
++					s_joined = 1;
++					platform_log("OpenCE link: in %s's game (%s)", s_join_name, s_join_map);
++				}
++			}
++		}
++	}
++	if (s_joined && !s_loaded && game_engine_running()) {
++		struct network_game_client *client = global_network_game_client_get();
++		struct network_game *game = client ? network_game_client_get_game(client) : NULL;
++		char actual_map[32];
++		if (!game) {
++			send_status("GAME SETTINGS UNAVAILABLE");
++			s_joined = 0;
++			s_joining = 0;
++		} else {
++			fold_map(game->map.name, actual_map, (int)sizeof actual_map);
++			if (strcmp(actual_map, s_join_map) != 0 ||
++				game->variant.game_engine_index != s_join_engine) {
++				platform_log("OpenCE link: rejected admitted game map=%s expected=%s engine=%ld",
++					actual_map, s_join_map, game->variant.game_engine_index);
++				send_status("SERVER MAP OR MODE CHANGED");
++				s_joined = 0;
++				s_joining = 0;
++			} else {
++				s_join_teams = game->variant.universal_variant.teams != 0;
++				send_load();
++				s_loaded = 1;
++			}
++		}
++	}
++	if (s_loaded && ps2_link_io_connected() && game_engine_running()) {
++		s_score_wait += seconds;
++		s_snapshot_wait += seconds;
++		if (s_resumed && s_score_wait >= 0.5f) {
++			s_score_wait = 0.f;
++			send_scores();
++		}
++		if (s_resumed && s_snapshot_wait >= 0.1f) {
++			s_snapshot_wait = 0.f;
++			send_player_snapshot();
++			send_world_objects();
++			send_self();
++		}
++	}
++}
+diff --git a/port/linux/src/posix_ps2_link.c b/port/linux/src/posix_ps2_link.c
+new file mode 100644
+index 00000000..2cba6b3a
+--- /dev/null
++++ b/port/linux/src/posix_ps2_link.c
+@@ -0,0 +1,253 @@
++/* TCP side of the PS2 link. H6 inside the same USB wrap the console parses. */
++#include "ps2_link_io.h"
++
++#include <arpa/inet.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <netinet/in.h>
++#include <stdint.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++#define H6_VERSION 2
++#define H6_MAX 4104
++#define USB_MAX 8192
++
++static int s_listen = -1;
++static int s_client = -1;
++static unsigned char s_in[USB_MAX];
++static int s_in_len;
++static unsigned char s_packets[8][H6_MAX];
++static int s_packet_len[8];
++static int s_packet_head, s_packet_tail, s_packet_count;
++static unsigned char s_out[USB_MAX];
++static int s_out_len, s_out_off;
++static unsigned short s_seq;
++
++static int set_nonblock(int fd)
++{
++	int flags = fcntl(fd, F_GETFL, 0);
++	if (flags < 0)
++		return -1;
++	return fcntl(fd, F_SETFL, flags | O_NONBLOCK);
++}
++
++int ps2_link_io_start(unsigned short port)
++{
++	struct sockaddr_in addr;
++	int one = 1;
++	if (s_listen >= 0)
++		return 0;
++	s_listen = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
++	if (s_listen < 0)
++		return -1;
++	setsockopt(s_listen, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
++	memset(&addr, 0, sizeof addr);
++	addr.sin_family = AF_INET;
++	addr.sin_addr.s_addr = htonl(INADDR_ANY);
++	addr.sin_port = htons(port);
++	if (bind(s_listen, (struct sockaddr *)&addr, sizeof addr) != 0 ||
++		listen(s_listen, 1) != 0 || set_nonblock(s_listen) != 0) {
++		close(s_listen);
++		s_listen = -1;
++		return -1;
++	}
++	return 0;
++}
++
++static void drop_client(void)
++{
++	if (s_client >= 0)
++		close(s_client);
++	s_client = -1;
++	s_in_len = 0;
++	s_out_len = s_out_off = 0;
++	s_packet_head = s_packet_tail = s_packet_count = 0;
++}
++
++static void queue_packet(const unsigned char *h6, int len)
++{
++	int type, payload;
++	if (len < 8 || h6[0] != 'H' || h6[1] != '6' || h6[2] != H6_VERSION)
++		return;
++	payload = (h6[4] << 8) | h6[5];
++	if (8 + payload > len || 8 + payload > H6_MAX)
++		return;
++	if (s_packet_count >= 8)
++		return;
++	type = h6[3];
++	memcpy(s_packets[s_packet_tail], h6, (size_t)(8 + payload));
++	s_packets[s_packet_tail][3] = (unsigned char)type;
++	s_packet_len[s_packet_tail] = 8 + payload;
++	s_packet_tail = (s_packet_tail + 1) & 7;
++	s_packet_count++;
++}
++
++static void pull_usb(void)
++{
++	while (s_in_len >= 8) {
++		int start = 0, i, size, end;
++		unsigned int header;
++		for (i = 0; i + 4 <= s_in_len; i++) {
++			if (s_in[i] == 'D' && s_in[i + 1] == 'M' && s_in[i + 2] == 'A' && s_in[i + 3] == '@') {
++				start = i;
++				break;
++			}
++		}
++		if (i + 4 > s_in_len) {
++			if (s_in_len > 3)
++				memmove(s_in, s_in + s_in_len - 3, 3), s_in_len = 3;
++			return;
++		}
++		if (start)
++			memmove(s_in, s_in + start, (size_t)(s_in_len - start)), s_in_len -= start;
++		if (s_in_len < 8)
++			return;
++		header = ((unsigned)s_in[4] << 24) | ((unsigned)s_in[5] << 16) |
++			((unsigned)s_in[6] << 8) | s_in[7];
++		size = (int)(header & 0xFFFFFF);
++		if ((header >> 24) != 0x48 || size < 8 || size > H6_MAX) {
++			memmove(s_in, s_in + 4, (size_t)(s_in_len - 4));
++			s_in_len -= 4;
++			continue;
++		}
++		if (s_in_len < 8 + size + 4)
++			return;
++		if (memcmp(s_in + 8 + size, "CMPH", 4) == 0)
++			end = 8 + size + 4;
++		else if ((size & 1) && s_in_len >= 8 + size + 5 && memcmp(s_in + 8 + size + 1, "CMPH", 4) == 0)
++			end = 8 + size + 5;
++		else {
++			memmove(s_in, s_in + 4, (size_t)(s_in_len - 4));
++			s_in_len -= 4;
++			continue;
++		}
++		queue_packet(s_in + 8, size);
++		memmove(s_in, s_in + end, (size_t)(s_in_len - end));
++		s_in_len -= end;
++	}
++}
++
++static void flush_out(void)
++{
++	while (s_out_off < s_out_len && s_client >= 0) {
++		int n = (int)send(s_client, s_out + s_out_off, (size_t)(s_out_len - s_out_off), MSG_NOSIGNAL);
++		if (n < 0) {
++			if (errno == EAGAIN || errno == EWOULDBLOCK)
++				return;
++			drop_client();
++			return;
++		}
++		s_out_off += n;
++	}
++	if (s_out_off >= s_out_len)
++		s_out_len = s_out_off = 0;
++}
++
++void ps2_link_io_pump(void)
++{
++	if (s_listen >= 0 && s_client < 0) {
++		int fd = accept4(s_listen, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
++		if (fd >= 0) {
++			drop_client();
++			s_client = fd;
++		}
++	}
++	if (s_client < 0)
++		return;
++	flush_out();
++	for (;;) {
++		int n;
++		if (s_in_len >= USB_MAX)
++			break;
++		n = (int)recv(s_client, s_in + s_in_len, (size_t)(USB_MAX - s_in_len), 0);
++		if (n == 0) {
++			drop_client();
++			return;
++		}
++		if (n < 0) {
++			if (errno == EAGAIN || errno == EWOULDBLOCK)
++				break;
++			drop_client();
++			return;
++		}
++		s_in_len += n;
++	}
++	pull_usb();
++}
++
++int ps2_link_io_connected(void)
++{
++	return s_client >= 0;
++}
++
++int ps2_link_io_take(int *type, unsigned char *payload, int cap)
++{
++	const unsigned char *h6;
++	int len, size;
++	if (!s_packet_count)
++		return -1;
++	h6 = s_packets[s_packet_head];
++	len = s_packet_len[s_packet_head];
++	s_packet_head = (s_packet_head + 1) & 7;
++	s_packet_count--;
++	size = (h6[4] << 8) | h6[5];
++	if (type)
++		*type = h6[3];
++	if (size > cap)
++		size = cap;
++	if (payload && size > 0)
++		memcpy(payload, h6 + 8, (size_t)size);
++	(void)len;
++	return (h6[4] << 8) | h6[5];
++}
++
++int ps2_link_io_send(int type, const unsigned char *payload, int len)
++{
++	unsigned char packet[H6_MAX];
++	unsigned char frame[USB_MAX];
++	int frame_len, pad;
++	if (s_client < 0 || len < 0 || 8 + len > H6_MAX)
++		return -1;
++	flush_out();
++	if (s_out_off && s_out_off < s_out_len) {
++		memmove(s_out, s_out + s_out_off, (size_t)(s_out_len - s_out_off));
++		s_out_len -= s_out_off;
++		s_out_off = 0;
++	} else if (s_out_off >= s_out_len) {
++		s_out_len = s_out_off = 0;
++	}
++	packet[0] = 'H';
++	packet[1] = '6';
++	packet[2] = H6_VERSION;
++	packet[3] = (unsigned char)type;
++	packet[4] = (unsigned char)(len >> 8);
++	packet[5] = (unsigned char)len;
++	packet[6] = (unsigned char)(s_seq >> 8);
++	packet[7] = (unsigned char)s_seq;
++	s_seq++;
++	if (len && payload)
++		memcpy(packet + 8, payload, (size_t)len);
++	frame[0] = 'D'; frame[1] = 'M'; frame[2] = 'A'; frame[3] = '@';
++	{
++		unsigned int header = (0x48u << 24) | (unsigned)(8 + len);
++		frame[4] = (unsigned char)(header >> 24);
++		frame[5] = (unsigned char)(header >> 16);
++		frame[6] = (unsigned char)(header >> 8);
++		frame[7] = (unsigned char)header;
++	}
++	memcpy(frame + 8, packet, (size_t)(8 + len));
++	frame_len = 8 + 8 + len;
++	pad = (8 + len) & 1;
++	if (pad)
++		frame[frame_len++] = 0;
++	memcpy(frame + frame_len, "CMPH", 4);
++	frame_len += 4;
++	if (s_out_len + frame_len > USB_MAX)
++		return -1;
++	memcpy(s_out + s_out_len, frame, (size_t)frame_len);
++	s_out_len += frame_len;
++	flush_out();
++	return 0;
++}
+diff --git a/port/linux/src/ps2_link_io.h b/port/linux/src/ps2_link_io.h
+new file mode 100644
+index 00000000..7351cd5c
+--- /dev/null
++++ b/port/linux/src/ps2_link_io.h
+@@ -0,0 +1,13 @@
++/* Byte pipe between the headless client and the PS2. The game thread calls
++ * these. The socket work stays out of the game's translation unit. */
++#ifndef PS2_LINK_IO_H
++#define PS2_LINK_IO_H
++
++int ps2_link_io_start(unsigned short port);
++void ps2_link_io_pump(void);
++int ps2_link_io_connected(void);
++/* One decoded H6 packet. Returns the payload size, or 0. type is the H6 type. */
++int ps2_link_io_take(int *type, unsigned char *payload, int cap);
++int ps2_link_io_send(int type, const unsigned char *payload, int len);
++
++#endif
+diff --git a/source/networking/network_client_manager.c b/source/networking/network_client_manager.c
+index 2fb82d85..3f2e839e 100644
+--- a/source/networking/network_client_manager.c
++++ b/source/networking/network_client_manager.c
+@@ -3270,6 +3270,14 @@ boolean network_game_client_advertised_game_compatible(
+ 		network_event("joining a host of network version %u", theirs);
+ 		return TRUE;
+ 	}
++	/* A listing we already accepted can advertise with reserved bytes that are
++	not a version (32744 is not a network version). A nearby mismatch, such as
++	41 against 43, still refuses. */
++	if (theirs > 512)
++	{
++		network_event("joining a host whose advertisement has no network version (%u)", theirs);
++		return TRUE;
++	}
+ 	if (tell)
+ 		network_game_client_tell_version(theirs, distributed);
+ 	return FALSE;
+@@ -3404,7 +3412,7 @@ boolean network_game_client_join_first_available_game(
+ 				!network_game_client_incompatibility_told))
+ 			{
+ 				network_game_client_incompatibility_told = TRUE;
+-				return FALSE;
++				continue;
+ 			}
+ 
+ 			csmemset(&join_parameters, 0, sizeof(join_parameters));
+@@ -3419,6 +3427,37 @@ boolean network_game_client_join_first_available_game(
+ 	return FALSE;
+ }
+ 
++boolean network_game_client_join_identified_game(
++	const unsigned char identifier[6])
++{
++	struct network_game_client *client = global_network_game_client_get();
++	long game_index;
++	if (!client || !identifier ||
++		client->state != _network_game_client_state_searching ||
++		client->join_in_progress || !client->connection ||
++		network_connection_connected(client->connection))
++		return FALSE;
++	for (game_index = 0; game_index < MAXIMUM_NETWORK_ADVERTISED_GAMES; game_index++)
++	{
++		struct network_advertised_game *game = &client->available_games[game_index];
++		struct transport_address address = { { { 0 } } };
++		struct network_join_parameters join_parameters;
++		if (!network_game_client_advertised_game_is_valid(game) ||
++			!game->open || game->platform != network_game_get_local_platform() ||
++			csmemcmp(((XNADDR const *)&game->xnaddr)->abEnet, identifier, 6) != 0 ||
++			!network_game_client_advertised_game_compatible(client, game, FALSE))
++			continue;
++		csmemset(&join_parameters, 0, sizeof(join_parameters));
++		transport_client_start((XNADDR const *)&game->xnaddr, (XNKEY const *)&game->key,
++			(XNKID const *)&game->key_id, NETWORK_GAME_SERVER_PORT, &address);
++		if (!address.address.long_words[0] || !address.port)
++			return FALSE;
++		network_game_generate_join_game_token(join_parameters.join_token);
++		return network_game_client_initiate_join_game(client, game, &join_parameters, &address);
++	}
++	return FALSE;
++}
++
+ /* ... and puts this machine's players on a team (a team game needs both
+ teams), as the pregame screen's team choice does; NONE: the other team from
+ another machine's player */
+diff --git a/source/networking/network_client_manager.h b/source/networking/network_client_manager.h
+index 11943e58..6b5580ea 100644
+--- a/source/networking/network_client_manager.h
++++ b/source/networking/network_client_manager.h
+@@ -54,6 +54,9 @@ short network_game_client_get_state(
+ 	short *state_data);
+ boolean network_game_client_join_first_available_game(
+ 	void);
++/* Join only the advertisement belonging to the selected public listing. */
++boolean network_game_client_join_identified_game(
++	const unsigned char identifier[6]);
+ boolean network_game_client_set_team(
+ 	char team_index);
+ /* whether the advertised game's host has this machine's network version

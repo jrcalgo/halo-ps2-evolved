@@ -1,0 +1,65 @@
+From 7648e7bc913e45d9dc624aaecd37074154ff74a4 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 07:21:15 -0500
+Subject: [PATCH 5/8] Send a seated unit at its vehicle's place; a test switch
+ to send no world objects.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+(cherry picked from commit e09e2b7737c3d8c311aaf8c6bd8c2d91cc62fee6)
+---
+ port/linux/game/ps2_link_host.c | 28 +++++++++++++++++++---------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 6baf22a3..d132878c 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -400,9 +400,13 @@ static void send_player_snapshot(void)
+ 		/* A player datum survives its unit's death and respawn. */
+ 		put_u32(row + 32, (unsigned)index);
+ 		if (unit) {
+-			put_f32(row + 8, unit->object.position.x);
+-			put_f32(row + 12, unit->object.position.y);
+-			put_f32(row + 16, unit->object.position.z);
++			/* in a vehicle, at the vehicle's place (the seat's own position is relative to it) */
++			struct object_datum *seat_parent = unit->object.parent_object_index == NONE ? NULL :
++				object_try_and_get(unit->object.parent_object_index);
++			struct object_datum *place = seat_parent && seat_parent->object.type == _object_type_vehicle ? seat_parent : unit;
++			put_f32(row + 8, place->object.position.x);
++			put_f32(row + 12, place->object.position.y);
++			put_f32(row + 16, place->object.position.z);
+ 			put_f32(row + 20, (float)atan2(unit->object.forward.j, unit->object.forward.i));
+ 			put_f32(row + 24, unit->object.body_vitality);
+ 			put_f32(row + 28, unit->object.shield_vitality);
+@@ -455,6 +459,7 @@ static void send_world_objects(void)
+ 	static int s_calls;
+ 	if (!game_engine_running()) return;
+ 	if ((s_calls++ % PS2_WORLD_SEND_EVERY) != 0) return;
++	if (getenv("HALO_PS2_LINK_NO_WORLD")) return; /* a test: the console without the world's objects */
+ 	if (player_data) {
+ 		for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
+ 			struct player_datum *player = player_try_and_get(index);
+@@ -591,12 +596,17 @@ static void send_self(void)
+ 				!(unit->object.damage_flags & (1u << _object_dead_bit)) ? 1 : 0;
+ 			if (parent && parent->object.type == _object_type_vehicle)
+ 				payload[4] |= 2;
+-			put_f32(payload + 5, unit->object.position.x);
+-			put_f32(payload + 9, unit->object.position.y);
+-			put_f32(payload + 13, unit->object.position.z);
+-			put_f32(payload + 17, unit->object.translational_velocity.i);
+-			put_f32(payload + 21, unit->object.translational_velocity.j);
+-			put_f32(payload + 25, unit->object.translational_velocity.k);
++			/* A seated unit's own position is the seat's, relative to its vehicle (near the map's origin): the console
++			 * takes the vehicle's place and speed, as it has no vehicle of its own to carry the unit. */
++			{
++				struct object_datum *carrier = parent && parent->object.type == _object_type_vehicle ? parent : unit;
++				put_f32(payload + 5, carrier->object.position.x);
++				put_f32(payload + 9, carrier->object.position.y);
++				put_f32(payload + 13, carrier->object.position.z);
++				put_f32(payload + 17, carrier->object.translational_velocity.i);
++				put_f32(payload + 21, carrier->object.translational_velocity.j);
++				put_f32(payload + 25, carrier->object.translational_velocity.k);
++			}
+ 			put_f32(payload + 29, (float)atan2(unit->object.forward.j, unit->object.forward.i));
+ 			health = unit->object.body_vitality > 0.f ? unit->object.body_vitality : 0.f;
+ 			shields = unit->object.shield_vitality > 0.f ? unit->object.shield_vitality : 0.f;

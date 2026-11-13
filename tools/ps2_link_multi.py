@@ -12,9 +12,8 @@ image expect. After a join the gameplay image reconnects with the session
 token; that traffic goes to the companion that owns the session until the
 console asks for the game list again.
 
-    python3 tools/ps2_link_multi.py --data-root data/retail \
-        --companion 44=build/companion/v44/halo \
-        --companion 41=build/companion/v41/halo
+    python3 tools/build_companions.py          # once: builds every version
+    python3 tools/ps2_link_multi.py --data-root data/retail   # runs every built version
 """
 
 from __future__ import annotations
@@ -298,17 +297,27 @@ class Proxy:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    parser.add_argument("--companion", action="append", required=True, metavar="VERSION=PATH",
+    parser.add_argument("--companion", action="append", metavar="VERSION=PATH",
                         help="an OpenCE companion build and the network version it speaks; "
-                             "the first one is the primary")
+                             "the first one is the primary. Without any, every build in "
+                             "build/companion/v<N>/halo is used, newest first "
+                             "(python3 tools/build_companions.py makes them)")
     parser.add_argument("--data-root", type=Path)
     parser.add_argument("--listen", type=int, default=6467)
     parser.add_argument("--internal-port", type=int, default=6470,
                         help="first of the companions' private ports")
     parser.add_argument("--log-dir", type=Path, default=Path("/tmp"))
     args = parser.parse_args()
+    specs = args.companion
+    if not specs:
+        root = Path(__file__).resolve().parents[1] / "build" / "companion"
+        found = sorted((int(p.parent.name[1:]), p) for p in root.glob("v[0-9]*/halo"))
+        specs = [f"{version}={path}" for version, path in reversed(found)]
+        if not specs:
+            parser.error("no companion is built: run python3 tools/build_companions.py")
+        print("ps2-link-multi: companions " + ", ".join(f"v{s.split('=')[0]}" for s in specs), flush=True)
     companions = []
-    for index, spec in enumerate(args.companion):
+    for index, spec in enumerate(specs):
         version, _, path = spec.partition("=")
         binary = Path(path)
         if not version.isdigit() or not binary.is_file():

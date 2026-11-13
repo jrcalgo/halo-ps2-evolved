@@ -1,0 +1,46 @@
+From d108d87c491a31da1259b67741732d693e98a308 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Fri, 13 Nov 2026 16:16:08 -0500
+Subject: [PATCH 8/8] Run the PS2 link host from the network test's ps2 mode
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_test.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index 257075f0..f332e2cf 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -129,6 +129,7 @@ enum
+ 	_network_test_browse,
+ 	_network_test_log,
+ 	_network_test_probe,
++	_network_test_ps2,
+ };
+ 
+ static struct
+@@ -250,6 +251,10 @@ static void network_test_read_settings(
+ 	{
+ 		network_test.mode = _network_test_probe;
+ 	}
++	else if (!strcmp(setting, "ps2"))
++	{
++		network_test.mode = _network_test_ps2;
++	}
+ 	network_test.public_game = config_boolean("debug.network_test_public") != 0;
+ 	network_test.start_delay = (real)config_real("debug.network_test_start");
+ 	network_test.kill_interval = (real)config_real("debug.network_test_kill");
+@@ -1153,6 +1158,12 @@ void network_test_update(
+ 		network_test_read_settings();
+ 	if (network_test.mode == _network_test_off)
+ 		return;
++	if (network_test.mode == _network_test_ps2)
++	{
++		void ps2_link_host_update(boolean menu_loaded, real elapsed);
++		ps2_link_host_update(main_menu_loaded, seconds);
++		return;
++	}
+ 
+ 	/* debug.network_test_chat: each client's player types "gg ez" on the
+ 	text chat's on-screen keyboard 32 seconds on, as a controller does, and
