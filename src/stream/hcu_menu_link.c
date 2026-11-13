@@ -88,6 +88,34 @@ static void set_fitted(link_ctx *c, hcu_menu_ui_override *o, const hcu_fe_op *op
 	set_text(c, o, text, length);
 }
 
+/* A server-list row: the name, then the host's ping in milliseconds in a column at the row's right edge ("--" until it is
+ * timed). The name gives up pixels to the column rather than the other way round. */
+static void set_row_name(link_ctx *c, hcu_menu_ui_override *o, const hcu_fe_op *op, const hcu_link_game *row)
+{
+	char ping[8], text[sizeof c->text];
+	unsigned name_len = (unsigned)strlen(row->name), width, column, length;
+	const hcu_menu_ui *ui = &c->pages->ui;
+	if (row->ping >= 0) snprintf(ping, sizeof ping, "%dms", (int)row->ping);
+	else snprintf(ping, sizeof ping, "--");
+	column = NAME_PIXELS - hcu_menu_ui_text_width(ui, op->font, "9999ms", 6);
+	if (name_len >= sizeof text - 16u) name_len = (unsigned)sizeof text - 16u;
+	memcpy(text, row->name, name_len);
+	while (name_len > 1u && hcu_menu_ui_text_width(ui, op->font, text, name_len) > column - 4u) --name_len;
+	length = name_len;
+	/* pad with spaces until the ping's right edge reaches the row's edge */
+	for (;;) {
+		unsigned end;
+		text[length] = ' ';
+		end = hcu_menu_ui_text_width(ui, op->font, text, length + 1u) +
+			hcu_menu_ui_text_width(ui, op->font, ping, (unsigned)strlen(ping));
+		if (end > NAME_PIXELS || length + 1u + strlen(ping) + 1u >= sizeof text) break;
+		++length;
+	}
+	memcpy(text + length, ping, strlen(ping));
+	length += (unsigned)strlen(ping);
+	set_text(c, o, text, length);
+}
+
 static int fold_eq(const char *a, const char *b)
 {
 	for (; *a || *b; ++a, ++b) {
@@ -157,7 +185,7 @@ static int hook_list(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 			o->has_bounds = 1;
 			o->x0 = 58; o->y0 = op->y0 + 5; o->x1 = op->x1 + 5; o->y1 = op->y1 + 5;
 		}
-		set_fitted(c, o, op, row->name, NAME_PIXELS);
+		set_row_name(c, o, op, row);
 		if (hcu_online_menu_block(index)[0] && index != c->selected) { o->has_color = 1; o->argb = COLOR_BLOCKED; }
 		return 1;
 	}

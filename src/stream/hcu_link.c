@@ -313,6 +313,7 @@ int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, in
 		out[i].players = payload[at + 4];
 		out[i].most = payload[at + 5];
 		out[i].kind = HCU_LINK_KIND_UNKNOWN;
+		out[i].ping = -1;
 		at += 6;
 		if (rd_str(payload + at, len - at, &used, out[i].name, (int)sizeof out[i].name, 0))
 			return i;
@@ -333,6 +334,13 @@ int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, in
 		out[i].engine = payload[at];
 	for (i = 0; i < count && at < len; ++i, ++at)
 		out[i].teams = payload[at] ? 1u : 0u;
+	/* The ping follows as two arrays (high bytes, then low bytes); 0xFFFF is not known. */
+	if (at + 2 * count <= len) {
+		for (i = 0; i < count; ++i) {
+			unsigned ms = (unsigned)payload[at + i] << 8 | payload[at + count + i];
+			out[i].ping = ms == 0xFFFFu ? (int16_t)-1 : (int16_t)(ms > 9999u ? 9999u : ms);
+		}
+	}
 	return count;
 }
 

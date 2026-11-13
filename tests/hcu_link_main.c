@@ -34,6 +34,15 @@ static int test_games_kinds(void)
 	payload[at++] = 1; /* teams enabled */
 	n = hcu_link_parse_games(payload, at, games, 4);
 	if (n != 1 || games[0].engine != 2 || !games[0].teams) return 5;
+	/* an older list carries no ping */
+	if (games[0].ping != -1) return 6;
+	payload[at++] = 0x01; /* ping high byte */
+	payload[at++] = 0x2c; /* low byte: 300 ms */
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || games[0].ping != 300) return 7;
+	payload[at - 2] = 0xFF; payload[at - 1] = 0xFF; /* not known */
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || games[0].ping != -1) return 8;
 	return 0;
 }
 

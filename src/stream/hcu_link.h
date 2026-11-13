@@ -57,6 +57,8 @@ enum hcu_link_kind {
 typedef struct hcu_link_game {
 	uint32_t id;
 	uint8_t players, most, kind, engine, teams;
+	/* the host's round trip in milliseconds, -1 when it is not known (an older directory never says) */
+	int16_t ping;
 	char name[32];
 	char map[32];
 	char game_type[24];

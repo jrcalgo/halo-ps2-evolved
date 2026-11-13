@@ -1,0 +1,127 @@
+From bae5cbe80b9c55c9af809e2ebfbc0acd6ac48d55 Mon Sep 17 00:00:00 2001
+From: companion-build <build@localhost>
+Date: Fri, 13 Nov 2026 16:35:56 -0500
+Subject: [PATCH] Send each listed game's ping to the console and push the list
+ again when a ping arrives
+
+The PS2 link host tells the engine which games it lists (p2p_lobby_shown), so their hosts are probed for a round trip; the GAMES packet carries the ping as two trailing arrays (0xFFFF unknown).
+---
+ port/linux/game/ps2_link_host.c | 48 +++++++++++++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 6cde1cc4..29d1597b 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -102,6 +102,10 @@ static float s_snapshot_wait;
+ static unsigned s_world_serial;
+ static unsigned s_object_world_serial;
+ static float s_lobby_wait;
++/* what the console was last sent: rows, their ids and pings (the list is pushed again when it changes) */
++static unsigned s_sent_signature;
++static float s_push_wait;
++static int s_quiet_refresh;
+ static unsigned char s_control[32];
+ static int s_have_control;
+ static float s_control_age;
+@@ -120,6 +124,8 @@ struct ps2_row
+ 	unsigned char engine;
+ 	unsigned char identifier[6];
+ 	unsigned char direct;
++	/* the host's round trip in milliseconds (the engine's probe, p2p_lobby_shown), -1 until timed */
++	short ping;
+ };
+ 
+ static struct ps2_row s_rows[PS2_ROWS];
+@@ -217,6 +223,7 @@ static int mode_supported(int engine, int has_teams, int *teams)
+ static void refresh_rows(void)
+ {
+ 	struct p2p_listing listed[256];
++	struct p2p_listing shown[PS2_ROWS];
+ 	int count, i, kept = 0;
+ 	count = p2p_lobby_games(listed, 256);
+ 	for (i = 0; i < count && kept < PS2_ROWS; i++) {
+@@ -253,7 +260,9 @@ static void refresh_rows(void)
+ 		s_rows[kept].most = listed[i].maximum_player_count;
+ 		s_rows[kept].teams = (unsigned char)teams;
+ 		s_rows[kept].engine = listed[i].engine_type;
++		s_rows[kept].ping = listed[i].ping;
+ 		memcpy(s_rows[kept].identifier, listed[i].identifier, 6);
++		shown[kept] = listed[i];
+ 		kept++;
+ 	}
+ 	{
+@@ -273,15 +282,22 @@ static void refresh_rows(void)
+ 			s_rows[kept].most = 16;
+ 			s_rows[kept].engine = (unsigned char)game_engine_slayer;
+ 			s_rows[kept].direct = 1;
++			s_rows[kept].ping = -1;
+ 			kept++;
+ 		}
+ 	}
+ 	s_row_count = kept;
++	/* The engine times a game's host only once the browser shows it: tell it which games this console's list holds,
++	 * in order (a private row has no listing). */
++	p2p_lobby_shown(shown, kept - (kept > 0 && s_rows[kept - 1].direct ? 1 : 0));
++	if (s_quiet_refresh)
++		return;
+ 	platform_log("OpenCE link: lobby has %d games, %d for this console", count, kept);
+ 	for (i = 0; i < kept; i++)
+-		platform_log("OpenCE link: %s | %s | %s | %u/%u | invite=%s",
++		platform_log("OpenCE link: %s | %s | %s | %u/%u | %d ms | invite=%s",
+ 			s_rows[i].name, s_rows[i].map, s_rows[i].mode,
+-			s_rows[i].players, s_rows[i].most, s_rows[i].invite[0] ? "yes" : "no");
++			s_rows[i].players, s_rows[i].most, s_rows[i].ping,
++			s_rows[i].invite[0] ? "yes" : "no");
+ }
+ 
+ static void send_status(const char *text)
+@@ -292,6 +308,18 @@ static void send_status(const char *text)
+ 	ps2_link_io_send(PS2_STATUS, payload, at);
+ }
+ 
++static unsigned rows_signature(void)
++{
++	unsigned sum = 2166136261u;
++	int i;
++	for (i = 0; i < s_row_count; i++) {
++		sum = (sum ^ s_rows[i].id) * 16777619u;
++		sum = (sum ^ (unsigned)(s_rows[i].ping + 1)) * 16777619u;
++		sum = (sum ^ ((unsigned)s_rows[i].players << 8 | s_rows[i].most)) * 16777619u;
++	}
++	return sum ^ (unsigned)s_row_count;
++}
++
+ static void send_games(void)
+ {
+ 	unsigned char payload[4096];
+@@ -315,6 +343,12 @@ static void send_games(void)
+ 		payload[at++] = s_rows[i].engine;
+ 	for (i = 0; i < s_row_count; i++)
+ 		payload[at++] = s_rows[i].teams;
++	/* the ping in milliseconds, high bytes then low bytes; 0xFFFF when it is not known */
++	for (i = 0; i < s_row_count; i++)
++		payload[at++] = s_rows[i].ping < 0 ? 0xFF : (unsigned char)(s_rows[i].ping > 0xFFFE ? 0xFF : s_rows[i].ping >> 8);
++	for (i = 0; i < s_row_count; i++)
++		payload[at++] = s_rows[i].ping < 0 ? 0xFF : (unsigned char)(s_rows[i].ping > 0xFFFE ? 0xFE : s_rows[i].ping & 0xFF);
++	s_sent_signature = rows_signature();
+ 	snprintf(count_text, sizeof count_text, "%d GAMES", s_row_count);
+ 	send_status(count_text);
+ 	if (ps2_link_io_send(PS2_GAMES, payload, at) != 0)
+@@ -967,6 +1001,16 @@ void ps2_link_host_update(boolean main_menu_loaded, real seconds)
+ 			s_lobby_wait = 0.f;
+ 			p2p_lobby_refresh();
+ 		}
++		/* The pings land after the list does: push the list again when its rows or pings changed. */
++		s_push_wait += seconds;
++		if (s_push_wait >= 1.f && !s_joining && !s_joined) {
++			s_push_wait = 0.f;
++			s_quiet_refresh = 1;
++			refresh_rows();
++			s_quiet_refresh = 0;
++			if (rows_signature() != s_sent_signature)
++				send_games();
++		}
+ 	}
+ 	ps2_link_io_pump();
+ 	while ((len = ps2_link_io_take(&type, payload, (int)sizeof payload)) >= 0)
