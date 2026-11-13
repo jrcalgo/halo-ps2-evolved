@@ -28,6 +28,7 @@ static uint32_t s_player_serial;
 static hcu_link_world_object s_world_objects[HCU_LINK_WORLD_OBJECTS_MAX];
 static int s_world_object_count;
 static hcu_link_damage s_damage;
+static hcu_link_loadout s_loadout;
 static uint32_t s_world_object_serial;
 static int s_load_pending;
 static char s_load_map[32];
@@ -497,6 +498,7 @@ void hcu_link_reset(void)
 	s_world_object_count = 0;
 	s_world_object_serial = 0;
 	memset(&s_damage, 0, sizeof s_damage);
+	memset(&s_loadout, 0, sizeof s_loadout);
 	s_load_pending = 0;
 	s_load_mode[0] = '\0';
 	s_load_engine = 0;
@@ -654,6 +656,37 @@ static int ingest_world_objects(const uint8_t *payload, int len)
 	return 0;
 }
 
+int hcu_link_parse_loadout(const uint8_t *payload, int len, hcu_link_loadout *out)
+{
+	hcu_link_loadout l;
+	int i;
+	if (!payload || !out || len != 55) return -1;
+	memset(&l, 0, sizeof l);
+	l.serial = rd_u32(payload);
+	l.current = (int8_t)payload[4];
+	l.grenades[0] = payload[5];
+	l.grenades[1] = payload[6];
+	if (!l.serial || l.current < -1 || l.current > 3) return -1;
+	for (i = 0; i < 4; ++i) {
+		const uint8_t *row = payload + 7 + i * 12;
+		l.slot[i].definition = rd_u32(row);
+		l.slot[i].loaded = (int16_t)rd_u16(row + 4);
+		l.slot[i].total = (int16_t)rd_u16(row + 6);
+		l.slot[i].heat = rd_f32(row + 8);
+		if (!isfinite(l.slot[i].heat) || l.slot[i].loaded < 0 || l.slot[i].total < 0) return -1;
+	}
+	*out = l;
+	return 0;
+}
+
+int hcu_link_take_loadout(uint32_t *seen, hcu_link_loadout *out)
+{
+	if (!seen || !out || !s_loadout.serial || s_loadout.serial == *seen) return 0;
+	*seen = s_loadout.serial;
+	*out = s_loadout;
+	return 1;
+}
+
 int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out)
 {
 	hcu_link_damage d;
@@ -778,6 +811,10 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		(void)ingest_players(payload, len);
 	} else if (type == HCU_LINK_WORLD_OBJECTS) {
 		(void)ingest_world_objects(payload, len);
+	} else if (type == HCU_LINK_LOADOUT) {
+		hcu_link_loadout l;
+		if (hcu_link_parse_loadout(payload, len, &l) == 0 &&
+			(!s_loadout.serial || (int32_t)(l.serial - s_loadout.serial) > 0)) s_loadout = l;
 	} else if (type == HCU_LINK_DAMAGE) {
 		hcu_link_damage d;
 		if (hcu_link_parse_damage(payload, len, &d) == 0 &&

@@ -36,7 +36,8 @@ enum hcu_link_type {
 	HCU_LINK_SELF = 72,
 	HCU_LINK_SCORES = 73,
 	HCU_LINK_WORLD_OBJECTS = 74,
-	HCU_LINK_DAMAGE = 75
+	HCU_LINK_DAMAGE = 75,
+	HCU_LINK_LOADOUT = 76
 };
 
 enum hcu_link_state {
@@ -109,6 +110,16 @@ typedef struct hcu_link_damage {
 	uint8_t indicators;
 } hcu_link_damage;
 /* Returns 1 and the newest event when its serial is past *seen (then advances it), else 0. */
+/* What the Link's player carries: the weapon slot in hand (-1 none), grenades, and four weapon slots (definition by tag
+ * name hash, 0 for an empty slot, with rounds loaded, rounds in reserve and heat). */
+typedef struct hcu_link_loadout {
+	uint32_t serial;
+	int8_t current;
+	uint8_t grenades[2];
+	struct { uint32_t definition; int16_t loaded, total; float heat; } slot[4];
+} hcu_link_loadout;
+int hcu_link_take_loadout(uint32_t *seen, hcu_link_loadout *out);
+int hcu_link_parse_loadout(const uint8_t *payload, int len, hcu_link_loadout *out);
 int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out);
 int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out);
 

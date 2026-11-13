@@ -13,6 +13,8 @@
 #include "game/players.h"
 #include "objects/objects.h"
 #include "effects/player_effects.h"
+#include "items/weapons.h"
+#include "units/units.h"
 #undef strnlen
 #undef random
 
@@ -21,6 +23,8 @@ struct hcu_tag_iterator { unsigned char reserved0[4]; long absolute_index; unsig
 void tag_iterator_new(struct hcu_tag_iterator *iterator, long group_tag);
 long tag_iterator_next(struct hcu_tag_iterator *iterator);
 char *tag_get_name(long tag_index);
+void unit_network_add_weapon(long unit_index, long weapon_index, short slot);
+void unit_network_forget_weapon(long unit_index, short slot);
 #include "stream/hcu_link.h"
 #include "stream/hcu_online_predict.h"
 #include "stream/hcu_online_pose.h"
@@ -75,6 +79,7 @@ static void lock_local_damage(void)
 }
 
 static void apply_damage(void);
+static void apply_loadout(void);
 
 static void apply_tick(void)
 {
@@ -86,6 +91,7 @@ static void apply_tick(void)
 	if (!hcu_chain_online) return;
 	object = local_object();
 	apply_damage();
+	apply_loadout();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
 	if (object && world_serial && world_serial != s_local_world_serial) {
 		for (i = 0; i < player_count; ++i) {
@@ -276,6 +282,89 @@ static long object_tag_by_hash(unsigned long hash)
 		if (table_hash[i] == hash) return table_tag[i];
 	return NONE;
 }
+
+/* The weapons, ammunition and grenades the Link's player carries: the host has applied the game's rules, so the console's
+ * unit takes them over. Changes act once, when the Link's copy changes (a pickup the console made itself stays until the
+ * Link's copy shows the same, not snapped back a round trip early); the rounds follow the Link's whenever the trigger is
+ * not held (while it is, the console's own count is ahead of the Link's by the round trip). */
+static uint32_t s_loadout_seen;
+static uint32_t s_loadout_prev_def[4];
+static int s_loadout_prev_valid;
+static int s_loadout_prev_current;
+static uint8_t s_loadout_prev_grenades[2];
+
+static void apply_loadout(void)
+{
+	hcu_link_loadout lo;
+	struct unit_datum *unit;
+	long unit_index;
+	int slot;
+	if (!hcu_link_take_loadout(&s_loadout_seen, &lo)) return;
+	{
+		struct player_datum *player = player_try_and_get(local_player_get_player_index(0));
+		if (!player || player->unit_index == NONE) return;
+		unit_index = player->unit_index;
+	}
+	unit = unit_try_and_get(unit_index);
+	if (!unit) return;
+	for (slot = 0; slot < 4; ++slot) {
+		long have = unit->unit.weapon_object_indices[slot];
+		struct weapon_datum *weapon = have == NONE ? NULL : weapon_try_and_get(have);
+		int changed = !s_loadout_prev_valid || s_loadout_prev_def[slot] != lo.slot[slot].definition;
+		if (changed) {
+			long tag = lo.slot[slot].definition ? object_tag_by_hash((unsigned long)lo.slot[slot].definition) : NONE;
+			if (lo.slot[slot].definition && tag == NONE) { s_loadout_prev_def[slot] = lo.slot[slot].definition; continue; }
+			if (!lo.slot[slot].definition) {
+				if (weapon) { unit_network_forget_weapon(unit_index, (short)slot); object_delete(have); weapon = NULL; }
+			} else if (!weapon || weapon->definition_index != tag) {
+				struct object_placement_data placement;
+				long made;
+				if (weapon) { unit_network_forget_weapon(unit_index, (short)slot); object_delete(have); weapon = NULL; }
+				object_placement_data_new(&placement, tag, unit_index);
+				made = object_new(&placement);
+				if (made != NONE && object_get(made)->object.type == _object_type_weapon) {
+					unit_network_add_weapon(unit_index, made, (short)slot);
+					weapon = weapon_try_and_get(made);
+				} else if (made != NONE) {
+					object_delete(made);
+				}
+			}
+			s_loadout_prev_def[slot] = lo.slot[slot].definition;
+			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+			printf("HALO_PS2_PROBE loadout-slot slot=%d hash=%08x console_now=%ld(def=%ld)\n", slot, (unsigned)lo.slot[slot].definition,
+				unit->unit.weapon_object_indices[slot], weapon ? weapon->definition_index : -1L);
+			#endif
+		}
+		if (weapon && weapon->weapon.primary_trigger < 0.1f) {
+			weapon->weapon.magazines[0].rounds_loaded = lo.slot[slot].loaded;
+			weapon->weapon.magazines[0].rounds_total = lo.slot[slot].total;
+			weapon->weapon.heat = lo.slot[slot].heat;
+		}
+	}
+	if (!s_loadout_prev_valid || s_loadout_prev_current != lo.current) {
+		if (lo.current >= 0 && lo.current < 4 && unit->unit.weapon_object_indices[lo.current] != NONE)
+			unit->unit.desired_weapon_index = lo.current;
+		s_loadout_prev_current = lo.current;
+	}
+	if (!s_loadout_prev_valid || s_loadout_prev_grenades[0] != lo.grenades[0])
+		unit->unit.grenade_counts[0] = (char)lo.grenades[0];
+	if (!s_loadout_prev_valid || s_loadout_prev_grenades[1] != lo.grenades[1])
+		unit->unit.grenade_counts[1] = (char)lo.grenades[1];
+	s_loadout_prev_grenades[0] = lo.grenades[0];
+	s_loadout_prev_grenades[1] = lo.grenades[1];
+	s_loadout_prev_valid = 1;
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	{
+		static unsigned n;
+		if ((n++ % 10u) == 0u)
+			printf("HALO_PS2_PROBE loadout serial=%u cur=%d gren=%u,%u s0=%08x:%d/%d s1=%08x:%d/%d\n", lo.serial, (int)lo.current,
+				(unsigned)lo.grenades[0], (unsigned)lo.grenades[1], (unsigned)lo.slot[0].definition,
+				(int)lo.slot[0].loaded, (int)lo.slot[0].total, (unsigned)lo.slot[1].definition,
+				(int)lo.slot[1].loaded, (int)lo.slot[1].total);
+	}
+	#endif
+}
+
 
 void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 {

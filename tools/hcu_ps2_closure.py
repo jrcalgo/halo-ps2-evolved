@@ -690,6 +690,8 @@ def main() -> None:
                 roots.append("game_engine_postgame_done")
                 # The parent replays the damage effects the Link's player took (hcu_online_runtime.c).
                 roots.append("player_effect_port_apply_event")
+                # and moves the weapons the Link's player carries into the console's unit (hcu_online_runtime.c).
+                roots.extend(("unit_network_add_weapon", "unit_network_forget_weapon"))
             if hcu_c3:
                 # C3: the parent sound recorder binds this CE seam from hcu_main.c.
                 roots.append("halo_ps2_sound_request_bind_sink")
