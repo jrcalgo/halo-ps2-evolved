@@ -78,3 +78,16 @@ These are the only deliberate differences from the retail `ui.map` screens.
 Verified by screenshot in PCSX2: type screen (ONLINE row and description), server list ("MATCH BROWSER", with
 "THE DIRECTORY CLOSED THE LINK" because no directory server is reachable), split-screen join, profile picker
 (triangle CREATE NEW, square DELETE, circle BACK, cross SELECT).
+
+## Gameplay verification on PCSX2 (2026-11-12)
+
+Checked on the merged guest with the v88 ISO:
+
+- Thumbstick preset: SOUTHPAW made the left stick look, DEFAULT made it walk, in a match.
+- Button preset: with BUTTON SETTINGS = SOUTHPAW (triggers swapped) R2 started a grenade throw and L2 fired the weapon.
+- Player 2 (multitap slot 1B in PCSX2, `[Pad3]`) left stick turned the second split-screen view.
+- Armour colour: Slayer uses the profile colour, team games use red or blue. The renderer tints the first-person hands (forearms are red in 2P Slayer; the log shows red then blue tints in 2P CTF). The held weapon is not tinted. Third-person bodies are not yet seen on screen.
+- The Select Teams pregame screen gives player 1 Red Team and player 2 Blue Team, and the guest runs `engine=ctf teams=1`.
+- No "packet full" or upload failure in the menu-to-match logs.
+
+Not checked: online against a real server, four players (the fourth viewport stays black), the visor and trim mask of the tint.
