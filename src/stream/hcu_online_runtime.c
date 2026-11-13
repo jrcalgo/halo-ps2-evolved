@@ -494,6 +494,8 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 		 * The authoritative unit identity and transform come from OpenCE. */
 		*object = *template;
 		object->id = id;
+		/* the template is the console's own biped: its armour colour is the console player's, not this player's */
+		object->armor_rgb565 = remote->armor_rgb565;
 		object->flags &= (uint16_t)~HALO_PS2_FRAME_OBJECT_INVISIBLE;
 		object->attachment_count = 0;
 		object->attachment_first = 0;

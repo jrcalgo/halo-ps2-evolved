@@ -1,0 +1,34 @@
+From 7c38ee9fc33c438ee72a89a537ccadbd290de76c Mon Sep 17 00:00:00 2001
+From: jrcalgo <noreply@localhost>
+Date: Fri, 13 Nov 2026 18:48:51 -0500
+Subject: [PATCH] Send each player's armour colour with the player table (bytes
+ 6-7 of its row)
+
+---
+ port/linux/game/ps2_link_host.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 9897a147..7910893c 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -466,6 +466,19 @@ static void send_player_snapshot(void)
+ 			!(unit->object.damage_flags & (1u << _object_dead_bit))) ? 1 : 0) |
+ 			((player->local_player_index >= 0 ? 1 : 0) << 1));
+ 		row[5] = (unsigned char)player->team_index;
++		/* the unit's primary armour colour (the player's, or the team's in a team game) as RGB565, as the PS2 renderer
++		 * packs a biped's tint; white is the untouched default and sent as 0 (no tint) */
++		if (unit) {
++			const real_rgb_color *tint = &unit->object.base_change_colors[_object_change_color_a];
++			unsigned r5 = (unsigned)(PIN(tint->red, 0.0f, 1.0f) * 31.0f + 0.5f);
++			unsigned g6 = (unsigned)(PIN(tint->green, 0.0f, 1.0f) * 63.0f + 0.5f);
++			unsigned b5 = (unsigned)(PIN(tint->blue, 0.0f, 1.0f) * 31.0f + 0.5f);
++			unsigned packed = (r5 << 11) | (g6 << 5) | b5;
++			if (packed == 0xFFFFu) packed = 0;
++			else if (packed == 0) packed = 1;
++			row[6] = (unsigned char)(packed >> 8);
++			row[7] = (unsigned char)packed;
++		}
+ 		/* A player datum survives its unit's death and respawn. */
+ 		put_u32(row + 32, (unsigned)index);
+ 		if (unit) {

@@ -89,6 +89,8 @@ typedef struct hcu_link_player_state {
 	uint32_t player_id;
 	uint32_t unit_id;
 	uint8_t alive, local, team;
+	/* the player's primary armour colour (the host's unit's base_change_colors[0]; the team's in a team game) as RGB565, 0 = untinted */
+	uint16_t armor_rgb565;
 	float x, y, z, yaw, health, shields;
 } hcu_link_player_state;
 

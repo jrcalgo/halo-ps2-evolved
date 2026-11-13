@@ -180,11 +180,13 @@ static int test_authoritative_player_snapshot(void)
 	payload[41] = 0x22;
 	payload[45] = 1; /* alive remote unit */
 	payload[76] = 2;
+	payload[5 + 36 + 6] = 0xF8; payload[5 + 36 + 7] = 0x00; /* the remote player's armour: red */
 	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload)) return 50;
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1 ||
 		players[0].unit_id != 0x11000000u || !players[0].local ||
 		players[1].unit_id != 0x22000000u || players[1].local ||
 		players[0].player_id != 1 || players[1].player_id != 2) return 51;
+	if (players[0].armor_rgb565 != 0 || players[1].armor_rgb565 != 0xF800) return 58;
 	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload - 1)) return 52;
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1) return 53;
 	payload[3] = 2;

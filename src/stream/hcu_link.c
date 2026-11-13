@@ -749,6 +749,7 @@ static int ingest_players(const uint8_t *payload, int len)
 		next[i].alive = payload[at + 4] & 1u;
 		next[i].local = (payload[at + 4] >> 1) & 1u;
 		next[i].team = payload[at + 5];
+		next[i].armor_rgb565 = (uint16_t)((unsigned)payload[at + 6] << 8 | payload[at + 7]);
 		next[i].x = rd_f32(payload + at + 8);
 		next[i].y = rd_f32(payload + at + 12);
 		next[i].z = rd_f32(payload + at + 16);
