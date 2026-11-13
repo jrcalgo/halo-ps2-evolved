@@ -91,3 +91,7 @@ Checked on the merged guest with the v88 ISO:
 - Screens walked on the v88 ISO with retail art and no "packet full", upload failure or assert in the log: MULTIPLAYER type list (SPLIT SCREEN, ONLINE, EDIT GAMETYPES), split-screen profile join (four panels), VIDEO & AUDIO (R1 from the profile picker, 10 rows over pages), EDIT MULTIPLAYER GAMETYPE with the virtual keyboard, SELECT TEAMS pregame, and MATCH BROWSER. The browser shows "Looking for games..." and "THE DIRECTORY CLOSED THE LINK" because the emulator has no network and no directory server.
 
 Not checked: online against a real server, four players (the fourth viewport stays black), the visor and trim mask of the tint.
+
+## Per-screen texture pages (2026-11-12)
+
+`tools/hcu_frontend_layout.py` computes each screen's resident page set and refuses to build a package when one exceeds `PAGE_BUDGET` (140 of the roughly 147 pages left beside the 3D background). Current worst cases: PREGAME 96, LINK_SERVER_LIST 75, MAP_SELECT 68, MP_PROFILE_SELECT 57, GAMETYPE_SELECT 55, COLOR_SELECT 52; every other screen is 50 or fewer. All 35 screens fit. Profile record migration from v4 is covered by `tests/hcu_main_menu_main.c`, which feeds real v4 records through the loader (name, colour, layout to preset mapping, sensitivity clamping, saved game types).
