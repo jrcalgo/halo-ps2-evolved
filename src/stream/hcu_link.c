@@ -340,6 +340,16 @@ int hcu_link_parse_games(const uint8_t *payload, int len, hcu_link_game *out, in
 			unsigned ms = (unsigned)payload[at + i] << 8 | payload[at + count + i];
 			out[i].ping = ms == 0xFFFFu ? (int16_t)-1 : (int16_t)(ms > 9999u ? 9999u : ms);
 		}
+		at += 2 * count;
+		/* then the region, six arrays of one character per game */
+		if (at + 6 * count <= len) {
+			int c;
+			for (c = 0; c < 6; ++c)
+				for (i = 0; i < count; ++i)
+					out[i].region[c] = (char)payload[at + c * count + i];
+			for (i = 0; i < count; ++i)
+				out[i].region[6] = '\0';
+		}
 	}
 	return count;
 }

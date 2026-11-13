@@ -59,6 +59,8 @@ typedef struct hcu_link_game {
 	uint8_t players, most, kind, engine, teams;
 	/* the host's round trip in milliseconds, -1 when it is not known (an older directory never says) */
 	int16_t ping;
+	/* a master-listed server's region ("NA-CA"), which the host never pings; "" when none */
+	char region[7];
 	char name[32];
 	char map[32];
 	char game_type[24];

@@ -92,10 +92,11 @@ static void set_fitted(link_ctx *c, hcu_menu_ui_override *o, const hcu_fe_op *op
  * timed). The name gives up pixels to the column rather than the other way round. */
 static void set_row_name(link_ctx *c, hcu_menu_ui_override *o, const hcu_fe_op *op, const hcu_link_game *row)
 {
-	char ping[8], text[sizeof c->text];
+	char ping[10], text[sizeof c->text];
 	unsigned name_len = (unsigned)strlen(row->name), width, column, length;
 	const hcu_menu_ui *ui = &c->pages->ui;
 	if (row->ping >= 0) snprintf(ping, sizeof ping, "%dms", (int)row->ping);
+	else if (row->region[0]) snprintf(ping, sizeof ping, "%.6s", row->region); /* a master-listed server is not pinged */
 	else snprintf(ping, sizeof ping, "--");
 	column = NAME_PIXELS - hcu_menu_ui_text_width(ui, op->font, "9999ms", 6);
 	if (name_len >= sizeof text - 16u) name_len = (unsigned)sizeof text - 16u;

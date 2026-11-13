@@ -1,0 +1,46 @@
+From 7bd83a52f9a901a7aa4b5a015a718c1bca774c91 Mon Sep 17 00:00:00 2001
+From: jrcalgo <noreply@localhost>
+Date: Fri, 13 Nov 2026 18:41:06 -0500
+Subject: [PATCH] Send a master-listed server's region with the game list: the
+ engine never pings those
+
+---
+ port/linux/game/ps2_link_host.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index ebe1673f..9897a147 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -124,6 +124,8 @@ struct ps2_row
+ 	unsigned char engine;
+ 	unsigned char identifier[6];
+ 	unsigned char direct;
++	/* a master-listed server's region ("NA-CA"): such a server is never pinged, so the console shows this instead */
++	char region[6];
+ 	/* the host's round trip in milliseconds (the engine's probe, p2p_lobby_shown), -1 until timed */
+ 	short ping;
+ };
+@@ -284,6 +286,8 @@ static void refresh_rows(void)
+ 		s_rows[kept].teams = (unsigned char)teams;
+ 		s_rows[kept].engine = listed[i].engine_type;
+ 		s_rows[kept].ping = listed[i].ping;
++		if (listed[i].master)
++			snprintf(s_rows[kept].region, sizeof s_rows[kept].region, "%s", listed[i].region);
+ 		memcpy(s_rows[kept].identifier, listed[i].identifier, 6);
+ 		shown[kept] = listed[i];
+ 		kept++;
+@@ -371,6 +375,13 @@ static void send_games(void)
+ 		payload[at++] = s_rows[i].ping < 0 ? 0xFF : (unsigned char)(s_rows[i].ping > 0xFFFE ? 0xFF : s_rows[i].ping >> 8);
+ 	for (i = 0; i < s_row_count; i++)
+ 		payload[at++] = s_rows[i].ping < 0 ? 0xFF : (unsigned char)(s_rows[i].ping > 0xFFFE ? 0xFE : s_rows[i].ping & 0xFF);
++	/* the region, six bytes per game laid out as six arrays (character by character; 0 pads) */
++	{
++		int c;
++		for (c = 0; c < 6; c++)
++			for (i = 0; i < s_row_count; i++)
++				payload[at++] = (unsigned char)s_rows[i].region[c];
++	}
+ 	s_sent_signature = rows_signature();
+ 	snprintf(count_text, sizeof count_text, "%d GAMES", s_row_count);
+ 	send_status(count_text);

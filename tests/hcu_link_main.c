@@ -42,7 +42,15 @@ static int test_games_kinds(void)
 	if (n != 1 || games[0].ping != 300) return 7;
 	payload[at - 2] = 0xFF; payload[at - 1] = 0xFF; /* not known */
 	n = hcu_link_parse_games(payload, at, games, 4);
-	if (n != 1 || games[0].ping != -1) return 8;
+	if (n != 1 || games[0].ping != -1 || games[0].region[0]) return 8;
+	/* a master-listed server's region follows as six arrays of characters */
+	{
+		const char *region = "NA-CA";
+		int c;
+		for (c = 0; c < 6; ++c) payload[at++] = (uint8_t)(c < 5 ? region[c] : 0);
+	}
+	n = hcu_link_parse_games(payload, at, games, 4);
+	if (n != 1 || strcmp(games[0].region, "NA-CA") != 0) return 9;
 	return 0;
 }
 
