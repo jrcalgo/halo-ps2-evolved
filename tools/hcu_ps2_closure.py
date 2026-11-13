@@ -675,7 +675,8 @@ def main() -> None:
                 roots.append("ps2_animation_trace_bind_contexts")
             # The parent (src/stream/hcu_online_runtime.c, in the menu image too) replays the damage effects the Link's
             # player took and moves the weapons it carries into the console's unit; only the parent calls these.
-            roots.extend(("player_effect_port_apply_event", "unit_network_add_weapon", "unit_network_forget_weapon"))
+            roots.extend(("player_effect_port_apply_event", "unit_network_add_weapon", "unit_network_forget_weapon",
+                       "object_set_position"))
             if args.production_runtime_guest:
                 roots.extend(PRODUCTION_BITMAP_ROOTS)
                 # The parent fills chain-load state before entering CE. A

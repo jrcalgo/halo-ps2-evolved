@@ -13,6 +13,7 @@
 #include "game/players.h"
 #include "objects/objects.h"
 #include "effects/player_effects.h"
+#include "camera/observer.h"
 #include "items/weapons.h"
 #include "units/units.h"
 #undef strnlen
@@ -61,12 +62,34 @@ void hcu_online_note_action(struct player_action const *action)
 	hcu_link_queue_control(&s_action);
 }
 
+static long s_local_unit_index = -1;
+
 static struct object_datum *local_object(void)
 {
 	long player_index = local_player_get_player_index(0);
 	struct player_datum *player = player_try_and_get(player_index);
+	s_local_unit_index = -1;
 	if (!player || player->unit_index == -1) return NULL;
+	s_local_unit_index = player->unit_index;
 	return object_try_and_get(player->unit_index);
+}
+
+/* The Link's position for the console's unit. A plain write of the position leaves the unit's map location, node matrices
+ * and so the camera where the unit was (a respawn, a teleporter or a vehicle left the console's view standing still while
+ * its unit was elsewhere), so a jump goes through the engine's own move; the small corrections of a walking unit stay plain
+ * writes, as the engine's physics moves a unit between ticks. */
+static void place_local(struct object_datum *object, float x, float y, float z)
+{
+	float dx = x - object->object.position.x, dy = y - object->object.position.y, dz = z - object->object.position.z;
+	if (s_local_unit_index != -1 && dx * dx + dy * dy + dz * dz > 1.0f) {
+		real_point3d point;
+		point.x = x; point.y = y; point.z = z;
+		object_set_position(s_local_unit_index, &point, NULL, NULL);
+		return;
+	}
+	object->object.position.x = x;
+	object->object.position.y = y;
+	object->object.position.z = z;
 }
 
 static void lock_local_damage(void)
@@ -97,9 +120,7 @@ static void apply_tick(void)
 		for (i = 0; i < player_count; ++i) {
 			if (!players[i].local) continue;
 			if (players[i].alive) {
-				object->object.position.x = players[i].x;
-				object->object.position.y = players[i].y;
-				object->object.position.z = players[i].z;
+				place_local(object, players[i].x, players[i].y, players[i].z);
 				object->object.body_vitality = players[i].health;
 				object->object.shield_vitality = players[i].shields;
 			} else {
@@ -120,6 +141,12 @@ static void apply_tick(void)
 				object ? 1 : 0, object ? (double)object->object.position.x : 0.0,
 				object ? (double)object->object.position.y : 0.0, object ? (double)object->object.position.z : 0.0,
 				(long)game_time_get());
+			{
+				struct observer_result const *cam = observer_get_camera(0);
+				if (cam) printf("HALO_PS2_PROBE camera pos=%.1f,%.1f,%.1f fwd=%.2f,%.2f,%.2f\n", (double)cam->position.x,
+					(double)cam->position.y, (double)cam->position.z, (double)cam->forward.i, (double)cam->forward.j,
+					(double)cam->forward.k);
+			}
 			last_alive = self.alive;
 		}
 	}
@@ -151,9 +178,7 @@ static void apply_tick(void)
 	}
 	hcu_online_body_correct(&s_body, &self);
 	if (!object) return;
-	object->object.position.x = s_body.x;
-	object->object.position.y = s_body.y;
-	object->object.position.z = s_body.z;
+	place_local(object, s_body.x, s_body.y, s_body.z);
 	object->object.translational_velocity.i = s_body.vx;
 	object->object.translational_velocity.j = s_body.vy;
 	object->object.translational_velocity.k = s_body.vz;
@@ -371,7 +396,20 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
 	{
 		static unsigned calls;
-		if ((++calls % 30u) == 0u) printf("HALO_PS2_PROBE publish calls=%u\n", calls);
+		if ((++calls % 30u) == 0u) {
+			printf("HALO_PS2_PROBE publish calls=%u\n", calls);
+			{
+				hcu_snapshot_bank_stats st;
+				hcu_snapshot_bank_get_stats(&st);
+				printf("HALO_PS2_PROBE bank commits=%u rejects=%u refusals=%u overflows=%u pins=%u\n", (unsigned)st.commits,
+					(unsigned)st.commit_rejects, (unsigned)st.write_refusals, (unsigned)st.object_overflows, (unsigned)st.read_pins_active);
+			}
+			if (snapshot && snapshot->view_count)
+				printf("HALO_PS2_PROBE snapcam views=%u pos=%.1f,%.1f,%.1f fwd=%.2f,%.2f,%.2f\n", (unsigned)snapshot->view_count,
+					(double)snapshot->views[0].camera.position[0], (double)snapshot->views[0].camera.position[1],
+					(double)snapshot->views[0].camera.position[2], (double)snapshot->views[0].camera.forward[0],
+					(double)snapshot->views[0].camera.forward[1], (double)snapshot->views[0].camera.forward[2]);
+		}
 	}
 	#endif
 	const hcu_link_player_state *players;
@@ -533,9 +571,12 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 			object->world.position[0] = remote->x;
 			object->world.position[1] = remote->y;
 			object->world.position[2] = remote->z;
-			object->world.forward[0] = c * scale; object->world.forward[1] = sn * scale;
-			object->world.left[0] = -sn * scale; object->world.left[1] = c * scale;
-			object->world.up[2] = scale;
+			/* Unit axes and the scale in its own field (the bank rejects a zero scale, which dropped every frame once a
+			 * world object was mirrored: the console's 3D view froze while the HUD ran). */
+			object->world.scale = scale;
+			object->world.forward[0] = c; object->world.forward[1] = sn;
+			object->world.left[0] = -sn; object->world.left[1] = c;
+			object->world.up[2] = 1.f;
 			if (remote->health <= 0.f && remote->type == _object_type_biped)
 				object->flags |= HALO_PS2_FRAME_OBJECT_INVISIBLE;
 			for (v = 0; v < snapshot->view_count; ++v) {
