@@ -92,10 +92,16 @@ static void place_local(struct object_datum *object, float x, float y, float z)
 	object->object.position.z = z;
 }
 
+/* The host says the console's player is dead (after it was seen alive): the console's unit then takes the engine's own
+ * death (animation, death camera, the player's respawn), instead of walking on at zero health until the host respawns it. */
+static int s_host_seen_alive;
+static int s_host_dead;
+
 static void lock_local_damage(void)
 {
 	struct object_datum *object;
 	if (!hcu_chain_online) return;
+	if (s_host_dead) return;
 	object = local_object();
 	if (object)
 		object->object.damage_flags |= (1u << _object_cannot_take_damage_bit);
@@ -116,6 +122,7 @@ static void apply_tick(void)
 	apply_damage();
 	apply_loadout();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
+	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
 	if (object && world_serial && world_serial != s_local_world_serial) {
 		for (i = 0; i < player_count; ++i) {
 			if (!players[i].local) continue;
@@ -164,9 +171,16 @@ static void apply_tick(void)
 		s_body.vz = object->object.translational_velocity.k;
 	}
 	hcu_online_body_record(&s_body, (uint32_t)game_time_get());
+	s_host_dead = !self.alive && s_host_seen_alive;
+	if (self.alive) s_host_seen_alive = 1;
 	if (!self.alive) {
 		s_body.alive = 0;
 		s_body.snap = 1;
+		if (object && s_host_dead && !TEST_FLAG(object->object.damage_flags, _object_dead_bit)) {
+			/* a console unit that respawned before the host did is killed again; no statistics: the host keeps the score */
+			object->object.damage_flags &= ~FLAG(_object_cannot_take_damage_bit);
+			unit_kill_no_statistics(s_local_unit_index);
+		}
 		if (object) {
 			object->object.body_vitality = 0.f;
 			object->object.shield_vitality = 0.f;

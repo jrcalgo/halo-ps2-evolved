@@ -1,0 +1,24 @@
+From b70b38d94ffce47b90ede96047fa8c38fbda1fa2 Mon Sep 17 00:00:00 2001
+From: jrcalgo <noreply@localhost>
+Date: Fri, 13 Nov 2026 17:25:33 -0500
+Subject: [PATCH] Test aid: HALO_PS2_LINK_DIRECT_ONLY offers the console only
+ the private invite game
+
+---
+ port/linux/game/ps2_link_host.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 29d1597b..abbe1af2 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -226,6 +226,9 @@ static void refresh_rows(void)
+ 	struct p2p_listing shown[PS2_ROWS];
+ 	int count, i, kept = 0;
+ 	count = p2p_lobby_games(listed, 256);
++	/* a test aid: with HALO_PS2_LINK_DIRECT_ONLY set, the console is offered only the private HALO_PS2_LINK_INVITE game */
++	if (getenv("HALO_PS2_LINK_DIRECT_ONLY") && getenv("HALO_PS2_LINK_INVITE"))
++		count = 0;
+ 	for (i = 0; i < count && kept < PS2_ROWS; i++) {
+ 		char map[32], mode[24];
+ 		int teams = 0;
