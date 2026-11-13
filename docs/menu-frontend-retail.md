@@ -88,6 +88,6 @@ Checked on the merged guest with the v88 ISO:
 - Player 2 (multitap slot 1B in PCSX2, `[Pad3]`) left stick turned the second split-screen view.
 - Armour colour: Slayer uses the profile colour, team games use red or blue. The renderer tints the first-person hands (forearms are red in 2P Slayer; the log shows red then blue tints in 2P CTF). The held weapon is not tinted. Third-person bodies are not yet seen on screen.
 - The Select Teams pregame screen gives player 1 Red Team and player 2 Blue Team, and the guest runs `engine=ctf teams=1`.
-- No "packet full" or upload failure in the menu-to-match logs.
+- Screens walked on the v88 ISO with retail art and no "packet full", upload failure or assert in the log: MULTIPLAYER type list (SPLIT SCREEN, ONLINE, EDIT GAMETYPES), split-screen profile join (four panels), VIDEO & AUDIO (R1 from the profile picker, 10 rows over pages), EDIT MULTIPLAYER GAMETYPE with the virtual keyboard, SELECT TEAMS pregame, and MATCH BROWSER. The browser shows "Looking for games..." and "THE DIRECTORY CLOSED THE LINK" because the emulator has no network and no directory server.
 
 Not checked: online against a real server, four players (the fourth viewport stays black), the visor and trim mask of the tint.
