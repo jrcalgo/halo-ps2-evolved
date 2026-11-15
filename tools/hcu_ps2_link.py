@@ -418,7 +418,7 @@ MCC_INACTIVE_STUBS = {
     "mcc_game_speed_client": "float mcc_game_speed_client(float original) { return original; }",
     "mcc_game_speed_clock": "unsigned long mcc_game_speed_clock(unsigned long now) { return now; }",
     "mcc_terminal_line_height": "short mcc_terminal_line_height(long font, short height) { (void)font; return height; }",
-    "mcc_particle_system_markers": "short mcc_particle_system_markers(long object_index, short attachment_index, unsigned long flags, void *markers, short world_count) { (void)object_index; (void)attachment_index; (void)flags; (void)markers; return world_count; }",
+    "mcc_particle_system_markers": "short mcc_particle_system_markers(long object_index, short attachment_index, unsigned long flags, void *markers, short maximum, short world_count) { (void)object_index; (void)attachment_index; (void)flags; (void)markers; (void)maximum; return world_count; }",
     # real-valued neutral scales
     "mcc_campaign_mix_gain": "float mcc_campaign_mix_gain(int music) { (void)music; return 1.0f; }",
     "mcc_hud_canvas_scale": "float mcc_hud_canvas_scale(void) { return 1.0f; }",
