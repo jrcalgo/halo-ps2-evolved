@@ -348,6 +348,8 @@ enum hcu_main_menu_action hcu_main_menu_step(hcu_main_menu_state *state,
 			return HCU_MAIN_MENU_ACTION_NONE;
 		used = hcu_main_menu_join_event(state, 0, (left ? HCU_JOIN_LEFT : 0u) | (right ? HCU_JOIN_RIGHT : 0u) |
 			(confirm ? HCU_JOIN_CONFIRM : 0u) | (back ? HCU_JOIN_BACK : 0u));
+		/* Cross on the profile moves on at once, with no Start (the one pad here has nobody else to wait for). */
+		if (used & HCU_JOIN_SELECTED) (void)hcu_main_menu_join_continue(state);
 		if (back && !(used & HCU_JOIN_USED) && !state->joined_mask) {
 			state->page = HCU_MAIN_MENU_PAGE_TYPE;
 			state->row = state->link_flow ? HCU_MAIN_MENU_TYPE_ONLINE : HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;
@@ -2404,6 +2406,15 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 			}
 #endif
 			if (start && !(used & HCU_JOIN_USED)) (void)hcu_main_menu_join_continue(&state);
+			/* Cross on the profile moves on at once, with no Start, once every player who joined has selected (a second
+			 * Cross on an already selected profile does too). Players join first, then select. */
+			if (state.page == HCU_MAIN_MENU_PAGE_CONNECT && state.joined_mask &&
+				(state.selected_mask & state.joined_mask) == state.joined_mask) {
+				unsigned p, cross = (used & HCU_JOIN_SELECTED) != 0;
+				for (p = 0; p < 4u; ++p)
+					if (events[p].sample.connected && (events[p].edges & PAD_BTN_CROSS)) cross = 1;
+				if (cross) (void)hcu_main_menu_join_continue(&state);
+			}
 			if (state.page == HCU_MAIN_MENU_PAGE_CONNECT && back && !used && !state.joined_mask) {
 				state.page = HCU_MAIN_MENU_PAGE_TYPE;
 				state.row = state.link_flow ? HCU_MAIN_MENU_TYPE_ONLINE : HCU_MAIN_MENU_TYPE_SPLIT_SCREEN;

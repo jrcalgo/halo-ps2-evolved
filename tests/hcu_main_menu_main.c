@@ -36,10 +36,9 @@ static int online_browser_joins_installed_map(void)
 	/* System link opens the controller join (the profile pick) first; Cross joins, selects, then continues. */
 	if (hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0) != HCU_MAIN_MENU_ACTION_NONE ||
 		state.page != HCU_MAIN_MENU_PAGE_CONNECT || !state.link_flow) return 84;
-	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
-	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
-	if (state.page != HCU_MAIN_MENU_PAGE_CONNECT || state.selected_mask != 1u) return 84;
-	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
+	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0); /* joins */
+	if (state.page != HCU_MAIN_MENU_PAGE_CONNECT || state.joined_mask != 1u) return 84;
+	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0); /* selects the profile and moves on without Start */
 	if (state.page != HCU_MAIN_MENU_PAGE_ONLINE || state.player_count != 1u || state.joined_mask != 1u) return 84;
 	payload[0] = 2;
 	at = 1;
@@ -506,11 +505,9 @@ int main(void)
 	if (state.page != HCU_MAIN_MENU_PAGE_CONNECT || state.edit_gametypes || state.link_flow) return 54;
 	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
 	if (state.player_count != 1 || state.page != HCU_MAIN_MENU_PAGE_CONNECT) return 6;
-	/* A second press selects the profile, a third continues to the map list. */
+	/* A second press selects the profile and goes straight on to the map list (no Start). */
 	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
-	if (state.selected_mask != 1u || state.page != HCU_MAIN_MENU_PAGE_CONNECT) return 70;
-	(void)hcu_main_menu_step(&state, 0, 0, 0, 0, 1, 0);
-	if (state.page != HCU_MAIN_MENU_PAGE_MAP_SELECT) return 55;
+	if (state.selected_mask != 1u || state.page != HCU_MAIN_MENU_PAGE_MAP_SELECT) return 70;
 	(void)hcu_main_menu_step(&state, 0, 0, 0, 1, 0, 0);
 	if (state.session.map != 10) return 56;
 	(void)hcu_main_menu_step(&state, 0, 0, 1, 0, 0, 0);

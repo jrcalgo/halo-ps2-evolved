@@ -190,7 +190,14 @@ static int hook_list(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 		if (hcu_online_menu_block(index)[0] && index != c->selected) { o->has_color = 1; o->argb = COLOR_BLOCKED; }
 		return 1;
 	}
-	if (is_tag(op, T_Y_BUTTON) || is_tag(op, T_CREATE_TEXT)) { o->hide = 1; return 1; }
+	/* retail's Y plate and CREATE GAME are not offered here; its text slot carries the refresh prompt instead (Square runs
+	 * the refresh, and "%x-button" is the PS2 Square glyph) */
+	if (is_tag(op, T_Y_BUTTON)) { o->hide = 1; return 1; }
+	if (is_tag(op, T_CREATE_TEXT)) {
+		static const char prompt[] = "%x-button REFRESH";
+		set_text(c, o, prompt, (unsigned)(sizeof prompt - 1u));
+		return 1;
+	}
 	if (is_tag(op, T_LOOKING)) {
 		/* retail's own line while the list is empty, then what the Link is doing (the directory's state) */
 		const char *status = hcu_online_menu_status();
