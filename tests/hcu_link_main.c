@@ -211,6 +211,53 @@ static int test_authoritative_player_snapshot(void)
 	return 0;
 }
 
+
+static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static void put_bef(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); put_be32(p, u); }
+
+/* The SOUND packet: 32-byte rows of definition hash, kind, scale, flags, source, position, fade, tick. Rows queue in
+ * order, a malformed packet queues none, and the queue drops its oldest rows past its size. */
+static int test_sound_rows(void)
+{
+	uint8_t payload[1 + 48 * 32];
+	hcu_link_sound out;
+	int i;
+	hcu_link_reset();
+	(void)hcu_link_ingest(HCU_LINK_WELCOME, NULL, 0);
+	memset(payload, 0, sizeof payload);
+	payload[0] = 2;
+	put_be32(payload + 1, 0x11223344u); payload[1 + 4] = HCU_LINK_SOUND_IMPULSE; payload[1 + 5] = 200;
+	put_bef(payload + 1 + 12, 10.f); put_bef(payload + 1 + 16, -3.5f); put_bef(payload + 1 + 20, 2.f);
+	put_be32(payload + 1 + 28, 77u);
+	put_be32(payload + 33, 0xaabbccddu); payload[33 + 4] = HCU_LINK_SOUND_LOOP; payload[33 + 6] = 1;
+	put_be32(payload + 33 + 8, 9u);
+	if (hcu_link_ingest(HCU_LINK_SOUND, payload, 1 + 2 * 32)) return 70;
+	if (!hcu_link_take_sound(&out) || out.definition != 0x11223344u || out.kind != HCU_LINK_SOUND_IMPULSE ||
+		out.scale != 200 || out.x != 10.f || out.y != -3.5f || out.z != 2.f || out.tick != 77u) return 71;
+	if (!hcu_link_take_sound(&out) || out.definition != 0xaabbccddu || out.kind != HCU_LINK_SOUND_LOOP ||
+		!out.alternate || out.source != 9u) return 72;
+	if (hcu_link_take_sound(&out)) return 73;
+	/* wrong length, an unknown kind and a non-finite position queue nothing */
+	(void)hcu_link_ingest(HCU_LINK_SOUND, payload, 1 + 2 * 32 - 1);
+	payload[1 + 4] = 9;
+	(void)hcu_link_ingest(HCU_LINK_SOUND, payload, 1 + 2 * 32);
+	payload[1 + 4] = 0; put_be32(payload + 1 + 12, 0x7fc00000u);
+	(void)hcu_link_ingest(HCU_LINK_SOUND, payload, 1 + 2 * 32);
+	if (hcu_link_take_sound(&out)) return 74;
+	/* 48 rows a packet, three packets: the queue (64) keeps the newest */
+	memset(payload, 0, sizeof payload);
+	payload[0] = 48;
+	for (i = 0; i < 48; ++i) { put_be32(payload + 1 + i * 32, 1000u + (uint32_t)i); put_bef(payload + 1 + i * 32 + 12, 1.f); }
+	for (i = 0; i < 3; ++i) {
+		if (hcu_link_ingest(HCU_LINK_SOUND, payload, 1 + 48 * 32)) return 75;
+	}
+	for (i = 0; i < 64; ++i) {
+		if (!hcu_link_take_sound(&out)) return 76;
+	}
+	if (hcu_link_take_sound(&out) || out.definition != 1000u + 47u) return 77;
+	return 0;
+}
+
 int main(void)
 {
 	int code;
@@ -220,6 +267,7 @@ int main(void)
 	if ((code = test_correction())) return fail(code);
 	if ((code = test_scores_and_resume())) return fail(code);
 	if ((code = test_authoritative_player_snapshot())) return fail(code);
+	if ((code = test_sound_rows())) return fail(code);
 	printf("link-ok\n");
 	return 0;
 }

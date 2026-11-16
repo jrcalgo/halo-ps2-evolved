@@ -109,6 +109,7 @@ static void lock_local_damage(void)
 
 static void apply_damage(void);
 static void apply_loadout(void);
+static void apply_sounds(void);
 
 static void apply_tick(void)
 {
@@ -121,6 +122,7 @@ static void apply_tick(void)
 	object = local_object();
 	apply_damage();
 	apply_loadout();
+	apply_sounds();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
 	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
 	if (object && world_serial && world_serial != s_local_world_serial) {
@@ -320,6 +322,112 @@ static long object_tag_by_hash(unsigned long hash)
 	for (i = 0; i < table_count; ++i)
 		if (table_hash[i] == hash) return table_tag[i];
 	return NONE;
+}
+
+/* The sound or looping sound tag with that name hash, NONE when the map has none (kept, so a sound this map lacks is
+ * not searched for again). A small cache: a fight uses a handful of sounds, and a miss scans the tag names once. */
+static long sound_tag_by_hash(uint32_t hash, int looping)
+{
+	enum { CACHE = 64 };
+	static uint32_t cache_hash[CACHE];
+	static long cache_tag[CACHE];
+	static uint8_t cache_loop[CACHE];
+	static int cache_count, cache_next;
+	static char const *cache_for_name;
+	static long cache_for_first = -1;
+	struct hcu_tag_iterator it;
+	long tag, found = NONE;
+	int i;
+	/* The cache is made again when the first sound tag is another tag (a map was loaded). */
+	tag_iterator_new(&it, 'snd!');
+	tag = tag_iterator_next(&it);
+	if (tag != cache_for_first || (tag != NONE && tag_get_name(tag) != cache_for_name)) {
+		cache_count = cache_next = 0;
+		cache_for_first = tag;
+		cache_for_name = tag != NONE ? tag_get_name(tag) : (char const *)0;
+	}
+	for (i = 0; i < cache_count; ++i)
+		if (cache_hash[i] == hash && cache_loop[i] == (uint8_t)looping) return cache_tag[i];
+	tag_iterator_new(&it, looping ? 'lsnd' : 'snd!');
+	for (tag = tag_iterator_next(&it); tag != NONE; tag = tag_iterator_next(&it)) {
+		char const *name = tag_get_name(tag);
+		if (name && (uint32_t)name_hash(name) == hash) { found = tag; break; }
+	}
+	i = cache_count < CACHE ? cache_count++ : cache_next++ % CACHE;
+	cache_hash[i] = hash; cache_tag[i] = found; cache_loop[i] = (uint8_t)looping;
+	return found;
+}
+
+/* What the Link's host heard that the console's engine did not play (other players' gunfire, footsteps, explosions, a
+ * vehicle's engine): impulses play once from their place; a loop is refreshed each time the host sends it and stopped
+ * when the host says so, or when it has not been refreshed for 20 ticks (an object that went away sends no stop). */
+void halo_ps2_remote_sound_impulse(long definition_index, real_point3d const *position, real scale);
+void halo_ps2_remote_sound_loop(long definition_index, long identifier, boolean stop, boolean started, boolean alternate,
+	real_point3d const *position, real fade_time);
+#define REMOTE_LOOPS 16
+#define REMOTE_LOOP_EXPIRY_TICKS 20
+#define REMOTE_SOUNDS_PER_TICK 12
+static struct { uint32_t source; long tag; long last; real_point3d position; uint8_t used, alternate; } s_remote_loops[REMOTE_LOOPS];
+
+static void remote_loop_stop(int slot, real fade)
+{
+	halo_ps2_remote_sound_loop(s_remote_loops[slot].tag, (long)(0x70000000u | s_remote_loops[slot].source), TRUE, TRUE,
+		s_remote_loops[slot].alternate != 0, NULL, fade);
+	s_remote_loops[slot].used = 0;
+}
+
+static void apply_sounds(void)
+{
+	hcu_link_sound sound;
+	long now = game_time_get();
+	int played = 0, i;
+	for (i = 0; i < REMOTE_LOOPS; ++i)
+		if (s_remote_loops[i].used && now - s_remote_loops[i].last > REMOTE_LOOP_EXPIRY_TICKS) remote_loop_stop(i, 0.f);
+	while (played < REMOTE_SOUNDS_PER_TICK && hcu_link_take_sound(&sound)) {
+		real_point3d position;
+		long tag;
+		position.x = sound.x; position.y = sound.y; position.z = sound.z;
+		++played;
+		if (sound.kind == HCU_LINK_SOUND_IMPULSE) {
+			tag = sound_tag_by_hash(sound.definition, 0);
+			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+			printf("HALO_PS2_PROBE sound impulse hash=%08x tag=%ld scale=%u at=%.1f,%.1f,%.1f\n", (unsigned)sound.definition,
+				tag, (unsigned)sound.scale, (double)sound.x, (double)sound.y, (double)sound.z);
+			#endif
+			if (tag != NONE) halo_ps2_remote_sound_impulse(tag, &position, (real)sound.scale / 255.f);
+			continue;
+		}
+		{
+			int slot = -1, free_slot = -1;
+			for (i = 0; i < REMOTE_LOOPS; ++i) {
+				if (s_remote_loops[i].used && s_remote_loops[i].source == sound.source) { slot = i; break; }
+				if (!s_remote_loops[i].used && free_slot < 0) free_slot = i;
+			}
+			if (sound.kind == HCU_LINK_SOUND_STOP) {
+				if (slot >= 0) remote_loop_stop(slot, sound.fade);
+				continue;
+			}
+			tag = sound_tag_by_hash(sound.definition, 1);
+			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+			if (slot < 0) printf("HALO_PS2_PROBE sound loop hash=%08x tag=%ld source=%u\n", (unsigned)sound.definition, tag,
+				(unsigned)sound.source);
+			#endif
+			if (tag == NONE) continue;
+			if (slot < 0) {
+				if (free_slot < 0) continue;
+				slot = free_slot;
+				s_remote_loops[slot].used = 1; s_remote_loops[slot].source = sound.source;
+				s_remote_loops[slot].tag = tag; s_remote_loops[slot].alternate = sound.alternate;
+				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | sound.source), FALSE, FALSE, sound.alternate != 0,
+					&position, 0.f);
+			} else {
+				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | sound.source), FALSE, TRUE, sound.alternate != 0,
+					&position, 0.f);
+			}
+			s_remote_loops[slot].last = now;
+			s_remote_loops[slot].position = position;
+		}
+	}
 }
 
 /* The weapons, ammunition and grenades the Link's player carries: the host has applied the game's rules, so the console's

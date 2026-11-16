@@ -28,6 +28,9 @@ static uint32_t s_player_serial;
 static hcu_link_world_object s_world_objects[HCU_LINK_WORLD_OBJECTS_MAX];
 static int s_world_object_count;
 static hcu_link_damage s_damage;
+#define HCU_LINK_SOUND_QUEUE 64
+static hcu_link_sound s_sound_queue[HCU_LINK_SOUND_QUEUE];
+static unsigned s_sound_head, s_sound_count;
 static hcu_link_loadout s_loadout;
 static uint32_t s_world_object_serial;
 static int s_load_pending;
@@ -516,6 +519,7 @@ void hcu_link_reset(void)
 	s_world_object_count = 0;
 	s_world_object_serial = 0;
 	memset(&s_damage, 0, sizeof s_damage);
+	s_sound_head = s_sound_count = 0;
 	memset(&s_loadout, 0, sizeof s_loadout);
 	s_load_pending = 0;
 	s_load_mode[0] = '\0';
@@ -723,6 +727,38 @@ int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out)
 	return 0;
 }
 
+int hcu_link_parse_sound(const uint8_t *payload, int len, hcu_link_sound *out, int max)
+{
+	int count, i;
+	if (!payload || !out || len < 1) return -1;
+	count = payload[0];
+	if (count > max || len != 1 + count * 32) return -1;
+	for (i = 0; i < count; ++i) {
+		const uint8_t *row = payload + 1 + i * 32;
+		hcu_link_sound s;
+		s.definition = rd_u32(row);
+		s.kind = row[4]; s.scale = row[5]; s.alternate = (uint8_t)(row[6] & 1u);
+		s.source = rd_u32(row + 8);
+		s.x = rd_f32(row + 12); s.y = rd_f32(row + 16); s.z = rd_f32(row + 20);
+		s.fade = rd_f32(row + 24);
+		s.tick = rd_u32(row + 28);
+		if (s.kind > HCU_LINK_SOUND_STOP || !s.definition || s.definition == 0xffffffffu ||
+			!isfinite(s.x) || !isfinite(s.y) || !isfinite(s.z) || !isfinite(s.fade) || s.fade < 0.f || s.fade > 60.f)
+			return -1;
+		out[i] = s;
+	}
+	return count;
+}
+
+int hcu_link_take_sound(hcu_link_sound *out)
+{
+	if (!out || !s_sound_count) return 0;
+	*out = s_sound_queue[s_sound_head];
+	s_sound_head = (s_sound_head + 1u) % HCU_LINK_SOUND_QUEUE;
+	--s_sound_count;
+	return 1;
+}
+
 int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out)
 {
 	if (!seen || !out || !s_damage.serial || s_damage.serial == *seen) return 0;
@@ -834,6 +870,16 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		hcu_link_loadout l;
 		if (hcu_link_parse_loadout(payload, len, &l) == 0 &&
 			(!s_loadout.serial || (int32_t)(l.serial - s_loadout.serial) > 0)) s_loadout = l;
+	} else if (type == HCU_LINK_SOUND) {
+		hcu_link_sound rows[48];
+		int n = hcu_link_parse_sound(payload, len, rows, 48), i;
+		for (i = 0; i < n; ++i) {
+			if (s_sound_count == HCU_LINK_SOUND_QUEUE) {
+				s_sound_head = (s_sound_head + 1u) % HCU_LINK_SOUND_QUEUE;
+				--s_sound_count;
+			}
+			s_sound_queue[(s_sound_head + s_sound_count++) % HCU_LINK_SOUND_QUEUE] = rows[i];
+		}
 	} else if (type == HCU_LINK_DAMAGE) {
 		hcu_link_damage d;
 		if (hcu_link_parse_damage(payload, len, &d) == 0 &&

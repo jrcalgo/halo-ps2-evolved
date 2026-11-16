@@ -37,7 +37,8 @@ enum hcu_link_type {
 	HCU_LINK_SCORES = 73,
 	HCU_LINK_WORLD_OBJECTS = 74,
 	HCU_LINK_DAMAGE = 75,
-	HCU_LINK_LOADOUT = 76
+	HCU_LINK_LOADOUT = 76,
+	HCU_LINK_SOUND = 77
 };
 
 enum hcu_link_state {
@@ -127,6 +128,19 @@ typedef struct hcu_link_loadout {
 int hcu_link_take_loadout(uint32_t *seen, hcu_link_loadout *out);
 int hcu_link_parse_loadout(const uint8_t *payload, int len, hcu_link_loadout *out);
 int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out);
+
+/* One sound the host heard that the console's own engine did not play: the tag-name hash of the sound (impulse) or
+ * looping sound, what to do with it, its host source id (loops) and world position. */
+enum { HCU_LINK_SOUND_IMPULSE = 0, HCU_LINK_SOUND_LOOP = 1, HCU_LINK_SOUND_STOP = 2 };
+typedef struct hcu_link_sound {
+	uint32_t definition, source, tick;
+	uint8_t kind, scale, alternate;
+	float x, y, z, fade;
+} hcu_link_sound;
+/* Pops the oldest queued sound (0 when none). The queue holds a second's worth and drops the oldest past that. */
+int hcu_link_take_sound(hcu_link_sound *out);
+/* Parses one SOUND payload into out[0..max); returns the row count, or -1 for a malformed payload. */
+int hcu_link_parse_sound(const uint8_t *payload, int len, hcu_link_sound *out, int max);
 int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out);
 
 int hcu_link_encode(uint8_t *dst, int cap, int type, const uint8_t *payload,
