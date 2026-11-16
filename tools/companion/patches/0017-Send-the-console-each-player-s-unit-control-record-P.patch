@@ -1,0 +1,100 @@
+From 837aed9b2434d78e02d21b87d4ddd4504509c596 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 09:07:33 -0500
+Subject: [PATCH] Send the console each player's unit control record
+ (PLAYER_CONTROL packet 79): the input its stand-in biped's animation runs on
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 61 +++++++++++++++++++++++++++++++++
+ 1 file changed, 61 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 4368b048..f72a4d38 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -41,6 +41,7 @@ back down the link.
+ #define PS2_OBJECTS 70
+ #define PS2_SELF 72
+ #define PS2_AIM 78
++#define PS2_PLAYER_CONTROL 79
+ #define PS2_WORLD_OBJECTS 74
+ #define PS2_DAMAGE 75
+ #define PS2_LOADOUT 76
+@@ -519,6 +520,65 @@ static unsigned tag_name_hash(const char *name)
+ 	return ~crc;
+ }
+ 
++/* What drives each player's unit animation, for the console to run on a stand-in biped of its own: the unit's control record
++ * (walk and aim input, the trigger, the crouch/jump/melee/reload flags), its weapon slot and the held weapon's definition.
++ * One 24-byte row per player with a unit, keyed by the unit's index as the player table is:
++ *   0 unit id, 4 held weapon tag-name hash, 8 control flags (low 16 bits), 10/11 throttle i/j (x127), 12/14 aim yaw/pitch
++ *   (radians x8192), 16 primary trigger (x255), 17 weapon slot, 18 grenade slot, 19 animation state, 20 aiming speed,
++ *   21 bits (1 melee, 2 grenade throw, 4 seated), 22 zoom level. */
++static void send_player_controls(void)
++{
++	unsigned char payload[1 + 16 * 24];
++	long index;
++	int count = 0, at = 1;
++	if (!player_data || !game_engine_running()) return;
++	for (index = data_next_index(player_data, NONE); index != NONE && count < 16;
++		index = data_next_index(player_data, index)) {
++		struct player_datum *player = player_try_and_get(index);
++		struct unit_datum *unit;
++		struct weapon_datum *weapon = NULL;
++		unsigned char *row;
++		int slot;
++		float yaw, pitch;
++		if (!player || player->quit_out_of_game || player->unit_index == NONE) continue;
++		unit = unit_try_and_get(player->unit_index);
++		if (!unit) continue;
++		row = payload + at;
++		memset(row, 0, 24);
++		put_u32(row, (unsigned)player->unit_index);
++		slot = unit->unit.current_weapon_index;
++		if (slot >= 0 && slot < MAXIMUM_WEAPONS_PER_UNIT && unit->unit.weapon_object_indices[slot] != NONE)
++			weapon = weapon_try_and_get(unit->unit.weapon_object_indices[slot]);
++		if (weapon) {
++			const char *name = tag_get_name(weapon->definition_index);
++			if (name) put_u32(row + 4, tag_name_hash(name));
++		}
++		row[8] = (unsigned char)((unit->unit.control_flags >> 8) & 0xff);
++		row[9] = (unsigned char)(unit->unit.control_flags & 0xff);
++		row[10] = (unsigned char)(signed char)(PIN(unit->unit.throttle.i, -1.f, 1.f) * 127.f);
++		row[11] = (unsigned char)(signed char)(PIN(unit->unit.throttle.j, -1.f, 1.f) * 127.f);
++		yaw = (float)atan2(unit->unit.aiming_vector.j, unit->unit.aiming_vector.i);
++		pitch = (float)asin(PIN(unit->unit.aiming_vector.k, -1.f, 1.f));
++		{
++			short y = (short)(yaw * 8192.f), p = (short)(pitch * 8192.f);
++			row[12] = (unsigned char)((unsigned short)y >> 8); row[13] = (unsigned char)y;
++			row[14] = (unsigned char)((unsigned short)p >> 8); row[15] = (unsigned char)p;
++		}
++		row[16] = (unsigned char)(PIN(unit->unit.primary_trigger, 0.f, 1.f) * 255.f);
++		row[17] = (unsigned char)(signed char)slot;
++		row[18] = (unsigned char)unit->unit.current_grenade_index;
++		row[19] = (unsigned char)unit->unit.animation.state;
++		row[20] = (unsigned char)unit->unit.aiming_speed;
++		row[21] = (unsigned char)((unit->unit.melee_attack_state != 0 ? 1 : 0) |
++			(unit->unit.grenade_throw_state != 0 ? 2 : 0) | (unit->object.parent_object_index != NONE ? 4 : 0));
++		row[22] = (unsigned char)unit->unit.current_zoom_level;
++		at += 24;
++		count++;
++	}
++	payload[0] = (unsigned char)count;
++	ps2_link_io_send(PS2_PLAYER_CONTROL, payload, at);
++}
++
+ /* Renderable actor/item snapshot. Chunks stay below the H6 packet limit and
+  * each complete record preserves the native datum generation. */
+ /* The console's link is a TCP stream through an emulated or real PS2 network adapter that stalls the console when it is
+@@ -1320,6 +1380,7 @@ void ps2_link_host_update(boolean main_menu_loaded, real seconds)
+ 		if (s_resumed && s_snapshot_wait >= 0.1f) {
+ 			s_snapshot_wait = 0.f;
+ 			send_player_snapshot();
++			send_player_controls();
+ 			send_world_objects();
+ 			send_self();
+ 		}
+-- 
+2.43.0
+

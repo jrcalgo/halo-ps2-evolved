@@ -215,6 +215,36 @@ static int test_authoritative_player_snapshot(void)
 static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 static void put_bef(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); put_be32(p, u); }
 
+/* The PLAYER_CONTROL packet: 24-byte rows keyed by unit id; a malformed packet changes nothing. */
+static int test_player_controls(void)
+{
+	uint8_t payload[1 + 2 * 24];
+	const hcu_link_player_control *rows = NULL;
+	uint32_t serial = 99;
+	hcu_link_reset();
+	(void)hcu_link_ingest(HCU_LINK_WELCOME, NULL, 0);
+	if (hcu_link_player_controls(&serial, &rows) != 0 || serial != 0) return 90;
+	memset(payload, 0, sizeof payload);
+	payload[0] = 2;
+	put_be32(payload + 1, 0x00020005u); put_be32(payload + 5, 0xdeadbeefu);
+	payload[9] = 0x08; payload[10] = 0x05;
+	payload[11] = (uint8_t)(int8_t)127; payload[12] = (uint8_t)(int8_t)-64;
+	payload[13] = 0x20; payload[14] = 0x00; /* yaw 0x2000 = 1 rad */
+	payload[15] = 0xe0; payload[16] = 0x00; /* pitch -0x2000 = -1 rad */
+	payload[17] = 255; payload[18] = 1; payload[19] = 2; payload[20] = 7; payload[21] = 5; payload[22] = 3; payload[23] = 3;
+	put_be32(payload + 25, 0x00020006u);
+	if (hcu_link_ingest(HCU_LINK_PLAYER_CONTROL, payload, sizeof payload)) return 91;
+	if (hcu_link_player_controls(&serial, &rows) != 2 || serial != 1) return 92;
+	if (rows[0].unit_id != 0x00020005u || rows[0].weapon_hash != 0xdeadbeefu || rows[0].control_flags != 0x0805u) return 93;
+	if (rows[0].throttle_i != 127 || rows[0].throttle_j != -64 || rows[0].yaw != 1.f || rows[0].pitch != -1.f) return 94;
+	if (rows[0].trigger != 255 || rows[0].weapon_slot != 1 || rows[0].grenade_slot != 2 || rows[0].anim_state != 7 || rows[0].aiming_speed != 5 ||
+		rows[0].bits != 3 || rows[0].zoom != 3) return 95;
+	if (rows[1].unit_id != 0x00020006u) return 96;
+	(void)hcu_link_ingest(HCU_LINK_PLAYER_CONTROL, payload, sizeof payload - 1);
+	if (hcu_link_player_controls(&serial, &rows) != 2 || serial != 1) return 97;
+	return 0;
+}
+
 /* The AIM packet: one byte of autoaim level (255 = exactly 1, the red reticle) and a pad. */
 static int test_aim(void)
 {
@@ -285,6 +315,7 @@ int main(void)
 	if ((code = test_authoritative_player_snapshot())) return fail(code);
 	if ((code = test_sound_rows())) return fail(code);
 	if ((code = test_aim())) return fail(code);
+	if ((code = test_player_controls())) return fail(code);
 	printf("link-ok\n");
 	return 0;
 }

@@ -39,7 +39,8 @@ enum hcu_link_type {
 	HCU_LINK_DAMAGE = 75,
 	HCU_LINK_LOADOUT = 76,
 	HCU_LINK_SOUND = 77,
-	HCU_LINK_AIM = 78
+	HCU_LINK_AIM = 78,
+	HCU_LINK_PLAYER_CONTROL = 79
 };
 
 enum hcu_link_state {
@@ -138,6 +139,23 @@ typedef struct hcu_link_sound {
 	uint8_t kind, scale, alternate;
 	float x, y, z, fade;
 } hcu_link_sound;
+/* What drives a remote player's unit animation (host packet 79): its control record, weapon slot and held weapon. The
+ * console runs it on a stand-in biped of its own. Rows are keyed by the host's unit id, as the player table's are. */
+#define HCU_LINK_CONTROLS_MAX 16
+typedef struct hcu_link_player_control {
+	uint32_t unit_id, weapon_hash;
+	uint16_t control_flags;
+	int8_t throttle_i, throttle_j;
+	float yaw, pitch;
+	uint8_t trigger;
+	int8_t weapon_slot, grenade_slot, anim_state, aiming_speed;
+	uint8_t bits, zoom;
+} hcu_link_player_control;
+enum { HCU_LINK_CONTROL_MELEE = 1, HCU_LINK_CONTROL_GRENADE = 2, HCU_LINK_CONTROL_SEATED = 4 };
+int hcu_link_parse_controls(const uint8_t *payload, int len, hcu_link_player_control *out, int max);
+/* The latest table (count; rows valid until the next packet). `serial` counts packets since the link was reset. */
+int hcu_link_player_controls(uint32_t *serial, const hcu_link_player_control **rows);
+
 /* The host engine's autoaim level for the console's player, 0..1 (1 = an enemy under the crosshair). Returns how many AIM
  * packets have arrived since the link was reset (0 = none); a changing count is a live link. */
 uint32_t hcu_link_aim(float *level);

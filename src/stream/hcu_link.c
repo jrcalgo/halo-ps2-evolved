@@ -31,6 +31,9 @@ static hcu_link_damage s_damage;
 #define HCU_LINK_SOUND_QUEUE 64
 static hcu_link_sound s_sound_queue[HCU_LINK_SOUND_QUEUE];
 static unsigned s_sound_head, s_sound_count;
+static hcu_link_player_control s_controls[HCU_LINK_CONTROLS_MAX];
+static int s_control_count;
+static uint32_t s_control_serial;
 static float s_aim_level;
 static uint32_t s_aim_count;
 static hcu_link_loadout s_loadout;
@@ -523,6 +526,8 @@ void hcu_link_reset(void)
 	memset(&s_damage, 0, sizeof s_damage);
 	s_sound_head = s_sound_count = 0;
 	s_aim_level = 0.f;
+	s_control_count = 0;
+	s_control_serial = 0;
 	s_aim_count = 0;
 	memset(&s_loadout, 0, sizeof s_loadout);
 	s_load_pending = 0;
@@ -731,6 +736,42 @@ int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out)
 	return 0;
 }
 
+int hcu_link_parse_controls(const uint8_t *payload, int len, hcu_link_player_control *out, int max)
+{
+	int count, i;
+	if (!payload || !out || len < 1) return -1;
+	count = payload[0];
+	if (count > max || len != 1 + count * 24) return -1;
+	for (i = 0; i < count; ++i) {
+		const uint8_t *row = payload + 1 + i * 24;
+		hcu_link_player_control c;
+		c.unit_id = rd_u32(row);
+		c.weapon_hash = rd_u32(row + 4);
+		c.control_flags = (uint16_t)((row[8] << 8) | row[9]);
+		c.throttle_i = (int8_t)row[10];
+		c.throttle_j = (int8_t)row[11];
+		c.yaw = (float)(int16_t)((row[12] << 8) | row[13]) / 8192.f;
+		c.pitch = (float)(int16_t)((row[14] << 8) | row[15]) / 8192.f;
+		c.trigger = row[16];
+		c.weapon_slot = (int8_t)row[17];
+		c.grenade_slot = (int8_t)row[18];
+		c.anim_state = (int8_t)row[19];
+		c.aiming_speed = (int8_t)row[20];
+		c.bits = row[21];
+		c.zoom = row[22];
+		if (c.unit_id == 0xffffffffu) return -1;
+		out[i] = c;
+	}
+	return count;
+}
+
+int hcu_link_player_controls(uint32_t *serial, const hcu_link_player_control **rows)
+{
+	if (serial) *serial = s_control_serial;
+	if (rows) *rows = s_controls;
+	return s_control_count;
+}
+
 int hcu_link_parse_aim(const uint8_t *payload, int len, float *level)
 {
 	if (!payload || !level || len != 2) return -1;
@@ -888,6 +929,14 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		hcu_link_loadout l;
 		if (hcu_link_parse_loadout(payload, len, &l) == 0 &&
 			(!s_loadout.serial || (int32_t)(l.serial - s_loadout.serial) > 0)) s_loadout = l;
+	} else if (type == HCU_LINK_PLAYER_CONTROL) {
+		hcu_link_player_control rows[HCU_LINK_CONTROLS_MAX];
+		int n = hcu_link_parse_controls(payload, len, rows, HCU_LINK_CONTROLS_MAX);
+		if (n >= 0) {
+			memcpy(s_controls, rows, (size_t)n * sizeof rows[0]);
+			s_control_count = n;
+			++s_control_serial;
+		}
 	} else if (type == HCU_LINK_AIM) {
 		float level;
 		if (!hcu_link_parse_aim(payload, len, &level)) { s_aim_level = level; ++s_aim_count; }
