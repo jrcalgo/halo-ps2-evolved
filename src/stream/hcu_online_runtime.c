@@ -371,7 +371,7 @@ static struct { uint32_t source; long tag; long last; real_point3d position; uin
 
 static void remote_loop_stop(int slot, real fade)
 {
-	halo_ps2_remote_sound_loop(s_remote_loops[slot].tag, (long)(0x70000000u | s_remote_loops[slot].source), TRUE, TRUE,
+	halo_ps2_remote_sound_loop(s_remote_loops[slot].tag, (long)(0x70000000u | (unsigned)slot), TRUE, TRUE,
 		s_remote_loops[slot].alternate != 0, NULL, fade);
 	s_remote_loops[slot].used = 0;
 }
@@ -418,10 +418,10 @@ static void apply_sounds(void)
 				slot = free_slot;
 				s_remote_loops[slot].used = 1; s_remote_loops[slot].source = sound.source;
 				s_remote_loops[slot].tag = tag; s_remote_loops[slot].alternate = sound.alternate;
-				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | sound.source), FALSE, FALSE, sound.alternate != 0,
+				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | (unsigned)slot), FALSE, FALSE, sound.alternate != 0,
 					&position, 0.f);
 			} else {
-				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | sound.source), FALSE, TRUE, sound.alternate != 0,
+				halo_ps2_remote_sound_loop(tag, (long)(0x70000000u | (unsigned)slot), FALSE, TRUE, sound.alternate != 0,
 					&position, 0.f);
 			}
 			s_remote_loops[slot].last = now;
