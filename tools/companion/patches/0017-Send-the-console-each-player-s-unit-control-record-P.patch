@@ -1,4 +1,4 @@
-From 837aed9b2434d78e02d21b87d4ddd4504509c596 Mon Sep 17 00:00:00 2001
+From c7faa8a6061ab72a1f8b358bc224325d08e5cc6e Mon Sep 17 00:00:00 2001
 From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
 Date: Mon, 16 Nov 2026 09:07:33 -0500
 Subject: [PATCH] Send the console each player's unit control record
@@ -10,7 +10,7 @@ Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
  1 file changed, 61 insertions(+)
 
 diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
-index 4368b048..f72a4d38 100644
+index 4368b048..7afb285c 100644
 --- a/port/linux/game/ps2_link_host.c
 +++ b/port/linux/game/ps2_link_host.c
 @@ -41,6 +41,7 @@ back down the link.
@@ -72,7 +72,7 @@ index 4368b048..f72a4d38 100644
 +		row[16] = (unsigned char)(PIN(unit->unit.primary_trigger, 0.f, 1.f) * 255.f);
 +		row[17] = (unsigned char)(signed char)slot;
 +		row[18] = (unsigned char)unit->unit.current_grenade_index;
-+		row[19] = (unsigned char)unit->unit.animation.state;
++		row[19] = (unsigned char)unit->unit.animation.desired_state;
 +		row[20] = (unsigned char)unit->unit.aiming_speed;
 +		row[21] = (unsigned char)((unit->unit.melee_attack_state != 0 ? 1 : 0) |
 +			(unit->unit.grenade_throw_state != 0 ? 2 : 0) | (unit->object.parent_object_index != NONE ? 4 : 0));

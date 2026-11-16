@@ -18,6 +18,7 @@
 #include "camera/director.h"
 #include "items/weapons.h"
 #include "units/units.h"
+#include "units/unit_control_data.h"
 #undef strnlen
 #undef random
 
@@ -132,6 +133,7 @@ static void apply_damage(void);
 static void apply_loadout(void);
 static void apply_sounds(void);
 static void apply_aim(void);
+static void apply_proxies(struct object_datum *local, const hcu_link_player_state *players, int player_count);
 
 static void apply_tick(void)
 {
@@ -147,6 +149,7 @@ static void apply_tick(void)
 	apply_sounds();
 	apply_aim();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
+	apply_proxies(object, players, player_count);
 	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
 	if (object && world_serial && world_serial != s_local_world_serial) {
 		for (i = 0; i < player_count; ++i) {
@@ -375,6 +378,225 @@ static long object_tag_by_hash(unsigned long hash)
 	for (i = 0; i < table_count; ++i)
 		if (table_hash[i] == hash) return table_tag[i];
 	return NONE;
+}
+
+/* ---- Stand-in bipeds for the nearest remote players.
+ * A remote player the console draws as a copy of its own skeleton cannot walk, aim or hold a weapon of its own. The nearest
+ * few are instead real engine bipeds, driven each tick by the host's control record for that player (packet 79: throttle,
+ * aim, crouch/jump, held weapon) through the same unit_control the engine's players use, so the engine animates them.
+ * The host's position is the truth: the stand-in's own physics walks it, and a drift is pulled back. Everyone else, and a
+ * player whose biped could not be made, stays a copy (the remote loop below skips only the stand-in's players). */
+#define PROXY_MAX 8
+#define PROXY_NEAR 40.f
+#define PROXY_KEEP 50.f
+#define PROXY_CORPSE_TICKS 90
+struct proxy_slot {
+	uint32_t unit_id;
+	long unit_index, weapon_index;
+	uint32_t weapon_hash;
+	long died_at;
+	uint8_t used, dying;
+};
+static struct proxy_slot s_proxies[PROXY_MAX];
+static long s_proxy_definition = NONE;
+
+static struct unit_datum *proxy_unit(const struct proxy_slot *slot)
+{
+	return slot->used && slot->unit_index != NONE ? unit_try_and_get(slot->unit_index) : NULL;
+}
+
+/* Whether the player with that host unit id is drawn by a live stand-in (a corpse is the engine's, drawn as it lies). */
+static int proxy_live(uint32_t unit_id)
+{
+	int i;
+	for (i = 0; i < PROXY_MAX; ++i)
+		if (s_proxies[i].used && s_proxies[i].unit_id == unit_id && proxy_unit(&s_proxies[i])) return 1;
+	return 0;
+}
+
+static void proxy_release(struct proxy_slot *slot)
+{
+	if (slot->used && slot->unit_index != NONE && unit_try_and_get(slot->unit_index)) object_delete(slot->unit_index);
+	memset(slot, 0, sizeof *slot);
+	slot->unit_index = slot->weapon_index = NONE;
+}
+
+static long proxy_new(const hcu_link_player_state *remote)
+{
+	struct object_placement_data data;
+	unsigned v = remote->armor_rgb565;
+	long unit_index;
+	float c, s;
+	object_placement_data_new(&data, s_proxy_definition, NONE);
+	data.position.x = remote->x; data.position.y = remote->y; data.position.z = remote->z + 0.05f;
+	c = cosf(remote->yaw); s = sinf(remote->yaw);
+	data.forward.i = c; data.forward.j = s; data.forward.k = 0.f;
+	data.up.i = 0.f; data.up.j = 0.f; data.up.k = 1.f;
+	if (v) {
+		real_rgb_color tint;
+		int k;
+		tint.red = (float)((v >> 11) & 31u) / 31.f;
+		tint.green = (float)((v >> 5) & 63u) / 63.f;
+		tint.blue = (float)(v & 31u) / 31.f;
+		for (k = 0; k < NUMBER_OF_OBJECT_CHANGE_COLORS; ++k) data.change_colors[k] = tint;
+	}
+	unit_index = object_new(&data);
+	return unit_index;
+}
+
+/* The held weapon: a new weapon object of the host's tag in the stand-in's hands (the one it held is dropped from the world). */
+static void proxy_hold(struct proxy_slot *slot, uint32_t hash)
+{
+	long tag;
+	struct object_placement_data data;
+	long weapon;
+	if (hash == slot->weapon_hash) return;
+	slot->weapon_hash = hash;
+	if (slot->weapon_index != NONE && object_try_and_get(slot->weapon_index)) object_delete(slot->weapon_index);
+	slot->weapon_index = NONE;
+	if (!hash) return;
+	tag = object_tag_by_hash(hash);
+	if (tag == NONE) return;
+	object_placement_data_new(&data, tag, NONE);
+	weapon = object_new(&data);
+	if (weapon == NONE) return;
+	if (!unit_add_weapon_to_inventory(slot->unit_index, weapon, TRUE)) { object_delete(weapon); return; }
+	slot->weapon_index = weapon;
+}
+
+/* Pull the stand-in toward the host's place: a small error a fraction a tick as a plain write (the engine's physics moves a
+ * unit between ticks), a jump through the engine's own move so its location and node matrices follow. */
+static void proxy_place(long unit_index, const hcu_link_player_state *remote)
+{
+	struct object_datum *object = object_try_and_get(unit_index);
+	float dx, dy, dz, d2;
+	if (!object) return;
+	dx = remote->x - object->object.position.x;
+	dy = remote->y - object->object.position.y;
+	dz = remote->z - object->object.position.z;
+	d2 = dx * dx + dy * dy + dz * dz;
+	if (d2 > 4.f) {
+		real_point3d point;
+		point.x = remote->x; point.y = remote->y; point.z = remote->z;
+		object_set_position(unit_index, &point, NULL, NULL);
+	} else if (d2 > 0.0225f) {
+		object->object.position.x += dx * 0.25f;
+		object->object.position.y += dy * 0.25f;
+		object->object.position.z += dz * 0.25f;
+	}
+}
+
+/* Stage 2 of the remote animation work: movement, aim, crouch, jump and the held weapon. The trigger, grenade, melee, reload,
+ * action and weapon-swap inputs are masked until the firing stage. */
+#define PROXY_ALLOWED_FLAGS (FLAG(_unit_control_crouch_modifier_bit) | FLAG(_unit_control_jump_bit) | \
+	FLAG(_unit_control_integrated_light_bit) | FLAG(_unit_control_exact_facing_bit) | \
+	FLAG(_unit_control_look_dont_turn_bit) | FLAG(_unit_control_force_alert_bit))
+
+static void proxy_drive(struct proxy_slot *slot, const hcu_link_player_control *control)
+{
+	struct unit_control_data data;
+	float cp, sp, c, s;
+	memset(&data, 0, sizeof data);
+	data.animation_state = _unit_animation_state_in_combat;
+	data.aiming_speed = 0;
+	data.control_flags = (word)(control->control_flags & PROXY_ALLOWED_FLAGS);
+	data.weapon_index = control->weapon_slot >= 0 && control->weapon_slot < MAXIMUM_WEAPONS_PER_UNIT ? control->weapon_slot : NONE;
+	data.grenade_index = NONE;
+	data.zoom_level = NONE;
+	data.throttle.i = (float)control->throttle_i / 127.f;
+	data.throttle.j = (float)control->throttle_j / 127.f;
+	data.throttle.k = 0.f;
+	data.primary_trigger = 0.f;
+	cp = cosf(control->pitch); sp = sinf(control->pitch);
+	c = cosf(control->yaw); s = sinf(control->yaw);
+	data.aiming_vector.i = cp * c; data.aiming_vector.j = cp * s; data.aiming_vector.k = sp;
+	data.looking_vector = data.aiming_vector;
+	data.facing_vector.i = c; data.facing_vector.j = s; data.facing_vector.k = 0.f;
+	unit_control(slot->unit_index, &data);
+}
+
+static void apply_proxies(struct object_datum *local, const hcu_link_player_state *players, int player_count)
+{
+	uint32_t control_serial;
+	const hcu_link_player_control *controls;
+	int control_count = hcu_link_player_controls(&control_serial, &controls);
+	long now = game_time_get();
+	int i, j;
+	struct { float d2; int index; } pick[PROXY_MAX];
+	int picked = 0;
+	if (!hcu_chain_online) return;
+	if (local) s_proxy_definition = local->definition_index;
+	/* retire: a proxy whose unit is gone, whose player left, or a corpse that lay long enough */
+	for (i = 0; i < PROXY_MAX; ++i) {
+		struct proxy_slot *slot = &s_proxies[i];
+		const hcu_link_player_state *remote = NULL;
+		if (!slot->used) continue;
+		if (!proxy_unit(slot)) { memset(slot, 0, sizeof *slot); slot->unit_index = slot->weapon_index = NONE; continue; }
+		for (j = 0; j < player_count; ++j) if (players[j].unit_id == slot->unit_id) { remote = &players[j]; break; }
+		if (slot->dying) {
+			if (now - slot->died_at > PROXY_CORPSE_TICKS) proxy_release(slot);
+			continue;
+		}
+		if (!remote) { proxy_release(slot); continue; }
+		if (!remote->alive) {
+			/* the engine's own death, no statistics (the unit is no player's), then it lies for a while */
+			slot->dying = 1;
+			slot->died_at = now;
+			unit_kill_no_statistics(slot->unit_index);
+			continue;
+		}
+	}
+	if (!local || s_proxy_definition == NONE) return;
+	/* choose: the nearest remote players alive, within range (those that already have one a little farther) */
+	for (j = 0; j < player_count; ++j) {
+		const hcu_link_player_state *remote = &players[j];
+		float dx = remote->x - local->object.position.x, dy = remote->y - local->object.position.y;
+		float dz = remote->z - local->object.position.z, d2 = dx * dx + dy * dy + dz * dz, limit;
+		int have = 0, k;
+		if (!remote->alive || remote->local || remote->unit_id == 0xffffffffu) continue;
+		for (k = 0; k < PROXY_MAX; ++k) if (s_proxies[k].used && s_proxies[k].unit_id == remote->unit_id) have = 1;
+		limit = have ? PROXY_KEEP : PROXY_NEAR;
+		if (d2 > limit * limit) continue;
+		if (picked < PROXY_MAX) { pick[picked].d2 = d2; pick[picked].index = j; ++picked; }
+		else {
+			int worst = 0;
+			for (k = 1; k < picked; ++k) if (pick[k].d2 > pick[worst].d2) worst = k;
+			if (d2 < pick[worst].d2) { pick[worst].d2 = d2; pick[worst].index = j; }
+		}
+	}
+	/* a proxy whose player is no longer among the nearest goes back to being a copy */
+	for (i = 0; i < PROXY_MAX; ++i) {
+		int keep = 0;
+		if (!s_proxies[i].used || s_proxies[i].dying) continue;
+		for (j = 0; j < picked; ++j) if (players[pick[j].index].unit_id == s_proxies[i].unit_id) keep = 1;
+		if (!keep) proxy_release(&s_proxies[i]);
+	}
+	for (j = 0; j < picked; ++j) {
+		const hcu_link_player_state *remote = &players[pick[j].index];
+		struct proxy_slot *slot = NULL;
+		const hcu_link_player_control *control = NULL;
+		int k;
+		for (k = 0; k < PROXY_MAX; ++k) if (s_proxies[k].used && s_proxies[k].unit_id == remote->unit_id) slot = &s_proxies[k];
+		for (k = 0; k < control_count; ++k) if (controls[k].unit_id == remote->unit_id) control = &controls[k];
+		if (!slot) {
+			long unit_index;
+			for (k = 0; k < PROXY_MAX && s_proxies[k].used; ++k) {}
+			if (k == PROXY_MAX || !control) continue;
+			unit_index = proxy_new(remote);
+			if (unit_index == NONE) continue;
+			slot = &s_proxies[k];
+			memset(slot, 0, sizeof *slot);
+			slot->used = 1; slot->unit_id = remote->unit_id; slot->unit_index = unit_index; slot->weapon_index = NONE;
+			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+			printf("HALO_PS2_PROBE proxy new unit=%u console=%ld at=%.1f,%.1f,%.1f\n", (unsigned)remote->unit_id, unit_index,
+				(double)remote->x, (double)remote->y, (double)remote->z);
+			#endif
+		}
+		if (!control) continue;
+		proxy_hold(slot, control->weapon_hash);
+		proxy_place(slot->unit_index, remote);
+		proxy_drive(slot, control);
+	}
 }
 
 /* The red reticle: the host's autoaim level for the console's player replaces the engine's own while AIM packets keep
@@ -655,6 +877,7 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 		uint16_t source_palette_count = template->palette_count;
 		float c, s;
 		if (!remote->alive || remote->local || remote->unit_id == 0xffffffffu) continue;
+		if (proxy_live(remote->unit_id)) continue; /* a stand-in biped of the engine's own draws this player */
 		if (snapshot->object_count >= HALO_PS2_FRAME_MAX_OBJECTS ||
 			snapshot->view_ref_count + snapshot->view_count > HALO_PS2_FRAME_MAX_VIEW_REFS)
 			break;
