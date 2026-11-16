@@ -679,7 +679,8 @@ def main() -> None:
                        "object_set_position", "halo_ps2_remote_sound_impulse", "halo_ps2_remote_sound_loop", "halo_ps2_remote_autoaim_set",
                        "halo_ps2_online_respawn_gate", "halo_ps2_online_quiet_death",
                        "object_placement_data_new", "object_new", "object_delete", "unit_control",
-                       "unit_add_weapon_to_inventory", "unit_kill_no_statistics"))
+                       "unit_add_weapon_to_inventory", "unit_kill_no_statistics",
+                       "unit_set_actively_controlled"))
             if args.production_runtime_guest:
                 roots.extend(PRODUCTION_BITMAP_ROOTS)
                 # The parent fills chain-load state before entering CE. A

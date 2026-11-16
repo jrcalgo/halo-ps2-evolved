@@ -441,6 +441,9 @@ static long proxy_new(const hcu_link_player_state *remote)
 		for (k = 0; k < NUMBER_OF_OBJECT_CHANGE_COLORS; ++k) data.change_colors[k] = tint;
 	}
 	unit_index = object_new(&data);
+	/* Without this the engine's unit update zeroes the throttle and control flags every tick (a unit nobody controls stands
+	 * still, looking where it faces): players get it at spawn. */
+	if (unit_index != NONE) unit_set_actively_controlled(unit_index, TRUE);
 	return unit_index;
 }
 
