@@ -1,0 +1,76 @@
+From 7a2aa56b114d3301eeb184540113999d6ba3d786 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 20:43:37 -0500
+Subject: [PATCH] Send the console its player's autoaim level (AIM packet 78)
+ and let the console's engine take it: the red reticle for enemies it has no
+ units for
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c |  8 ++++++++
+ source/game/player_control.c    | 18 ++++++++++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 35816fc3..4368b048 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -40,6 +40,7 @@ back down the link.
+ #define PS2_SCORES 73
+ #define PS2_OBJECTS 70
+ #define PS2_SELF 72
++#define PS2_AIM 78
+ #define PS2_WORLD_OBJECTS 74
+ #define PS2_DAMAGE 75
+ #define PS2_LOADOUT 76
+@@ -795,6 +796,13 @@ static void send_self(void)
+ 		ps2_link_io_send(PS2_SELF, payload, (int)sizeof payload);
+ 		send_damage(player->local_player_index);
+ 		send_loadout(player);
++		/* The engine's autoaim level for the console's player (1.0 = an enemy under the crosshair: the red reticle), which the
++		 * console cannot work out itself: the other players are not units of its engine. */
++		{
++			float level = player_control_get_autoaim_level(player->local_player_index);
++			unsigned char aim[2] = { (unsigned char)(level >= 1.f ? 255 : level <= 0.f ? 0 : (int)(level * 254.f)), 0 };
++			ps2_link_io_send(PS2_AIM, aim, (int)sizeof aim);
++		}
+ 		return;
+ 	}
+ }
+diff --git a/source/game/player_control.c b/source/game/player_control.c
+index b846b983..fb4c6e2f 100644
+--- a/source/game/player_control.c
++++ b/source/game/player_control.c
+@@ -972,11 +972,29 @@ short player_control_get_zoom_level(
+ 	return zoom_level;
+ }
+ 
++#ifdef HALO_PS2
++/* port: in an online match the console's engine has no units for the other players, so it cannot find one under the
++crosshair; the Link host does and sends the level, which the console's parent sets here (state < 0: use the engine's own). */
++static real halo_ps2_remote_autoaim_level= -1.0f;
++
++void halo_ps2_remote_autoaim_set(
++	real level)
++{
++	halo_ps2_remote_autoaim_level= level;
++}
++#endif
++
+ real player_control_get_autoaim_level(
+ 	short local_player_index)
+ {
+ 	match_assert("c:\\halo\\SOURCE\\game\\player_control.c", 0xB1,
+ 		local_player_index>=0 && local_player_index<MAXIMUM_NUMBER_OF_LOCAL_PLAYERS);
++#ifdef HALO_PS2
++	if (halo_ps2_remote_autoaim_level >= 0.0f && local_player_index==0)
++	{
++		return halo_ps2_remote_autoaim_level;
++	}
++#endif
+ 	return player_control_globals->players[local_player_index].autoaim_level;
+ }
+ 
+-- 
+2.43.0
+

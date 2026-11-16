@@ -38,7 +38,8 @@ enum hcu_link_type {
 	HCU_LINK_WORLD_OBJECTS = 74,
 	HCU_LINK_DAMAGE = 75,
 	HCU_LINK_LOADOUT = 76,
-	HCU_LINK_SOUND = 77
+	HCU_LINK_SOUND = 77,
+	HCU_LINK_AIM = 78
 };
 
 enum hcu_link_state {
@@ -137,6 +138,10 @@ typedef struct hcu_link_sound {
 	uint8_t kind, scale, alternate;
 	float x, y, z, fade;
 } hcu_link_sound;
+/* The host engine's autoaim level for the console's player, 0..1 (1 = an enemy under the crosshair). Returns how many AIM
+ * packets have arrived since the link was reset (0 = none); a changing count is a live link. */
+uint32_t hcu_link_aim(float *level);
+int hcu_link_parse_aim(const uint8_t *payload, int len, float *level);
 /* Pops the oldest queued sound (0 when none). The queue holds a second's worth and drops the oldest past that. */
 int hcu_link_take_sound(hcu_link_sound *out);
 /* Parses one SOUND payload into out[0..max); returns the row count, or -1 for a malformed payload. */

@@ -504,6 +504,13 @@ def emit(names: list[str], weak_names: set[str] | None = None) -> tuple[str, lis
         if name == "hcu_link_score_at":
             lines.append("__attribute__((weak)) int hcu_link_score_at(int index, char *name, int cap, int *score, int *local_player) { (void)index; (void)name; (void)cap; (void)score; (void)local_player; return 0; }")
             continue
+        if name == "halo_ps2_online_quiet_death":
+            lines.append("__attribute__((weak)) int halo_ps2_online_quiet_death(long player_index) { (void)player_index; return 0; }")
+            continue
+        if name == "halo_ps2_online_respawn_gate":
+            # defined by the parent's online runtime (src/stream/hcu_online_runtime.c); 0 = the engine's own spawn rule
+            lines.append("__attribute__((weak)) int halo_ps2_online_respawn_gate(long player_index) { (void)player_index; return 0; }")
+            continue
         if name == "hcu_online_after_objects":
             lines.append("__attribute__((weak)) void hcu_online_after_objects(void) {}")
             continue

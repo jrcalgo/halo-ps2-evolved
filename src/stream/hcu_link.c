@@ -31,6 +31,8 @@ static hcu_link_damage s_damage;
 #define HCU_LINK_SOUND_QUEUE 64
 static hcu_link_sound s_sound_queue[HCU_LINK_SOUND_QUEUE];
 static unsigned s_sound_head, s_sound_count;
+static float s_aim_level;
+static uint32_t s_aim_count;
 static hcu_link_loadout s_loadout;
 static uint32_t s_world_object_serial;
 static int s_load_pending;
@@ -520,6 +522,8 @@ void hcu_link_reset(void)
 	s_world_object_serial = 0;
 	memset(&s_damage, 0, sizeof s_damage);
 	s_sound_head = s_sound_count = 0;
+	s_aim_level = 0.f;
+	s_aim_count = 0;
 	memset(&s_loadout, 0, sizeof s_loadout);
 	s_load_pending = 0;
 	s_load_mode[0] = '\0';
@@ -727,6 +731,20 @@ int hcu_link_parse_damage(const uint8_t *payload, int len, hcu_link_damage *out)
 	return 0;
 }
 
+int hcu_link_parse_aim(const uint8_t *payload, int len, float *level)
+{
+	if (!payload || !level || len != 2) return -1;
+	*level = payload[0] >= 255 ? 1.f : (float)payload[0] / 254.f;
+	if (*level > 0.999f && payload[0] != 255) *level = 0.999f;
+	return 0;
+}
+
+uint32_t hcu_link_aim(float *level)
+{
+	if (level) *level = s_aim_level;
+	return s_aim_count;
+}
+
 int hcu_link_parse_sound(const uint8_t *payload, int len, hcu_link_sound *out, int max)
 {
 	int count, i;
@@ -870,6 +888,9 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		hcu_link_loadout l;
 		if (hcu_link_parse_loadout(payload, len, &l) == 0 &&
 			(!s_loadout.serial || (int32_t)(l.serial - s_loadout.serial) > 0)) s_loadout = l;
+	} else if (type == HCU_LINK_AIM) {
+		float level;
+		if (!hcu_link_parse_aim(payload, len, &level)) { s_aim_level = level; ++s_aim_count; }
 	} else if (type == HCU_LINK_SOUND) {
 		hcu_link_sound rows[48];
 		int n = hcu_link_parse_sound(payload, len, rows, 48), i;

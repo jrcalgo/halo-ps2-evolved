@@ -215,6 +215,22 @@ static int test_authoritative_player_snapshot(void)
 static void put_be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
 static void put_bef(uint8_t *p, float f) { uint32_t u; memcpy(&u, &f, 4); put_be32(p, u); }
 
+/* The AIM packet: one byte of autoaim level (255 = exactly 1, the red reticle) and a pad. */
+static int test_aim(void)
+{
+	static const uint8_t full[2] = { 255, 0 }, half[2] = { 127, 0 }, none[2] = { 0, 0 };
+	float level = -1.f;
+	hcu_link_reset();
+	(void)hcu_link_ingest(HCU_LINK_WELCOME, NULL, 0);
+	if (hcu_link_aim(&level) != 0) return 80;
+	if (hcu_link_ingest(HCU_LINK_AIM, full, 2) || hcu_link_aim(&level) != 1 || level != 1.f) return 81;
+	if (hcu_link_ingest(HCU_LINK_AIM, half, 2) || hcu_link_aim(&level) != 2 || !(level > 0.49f && level < 0.51f)) return 82;
+	if (hcu_link_ingest(HCU_LINK_AIM, none, 2) || hcu_link_aim(&level) != 3 || level != 0.f) return 83;
+	(void)hcu_link_ingest(HCU_LINK_AIM, full, 1);
+	if (hcu_link_aim(&level) != 3) return 84;
+	return 0;
+}
+
 /* The SOUND packet: 32-byte rows of definition hash, kind, scale, flags, source, position, fade, tick. Rows queue in
  * order, a malformed packet queues none, and the queue drops its oldest rows past its size. */
 static int test_sound_rows(void)
@@ -268,6 +284,7 @@ int main(void)
 	if ((code = test_scores_and_resume())) return fail(code);
 	if ((code = test_authoritative_player_snapshot())) return fail(code);
 	if ((code = test_sound_rows())) return fail(code);
+	if ((code = test_aim())) return fail(code);
 	printf("link-ok\n");
 	return 0;
 }

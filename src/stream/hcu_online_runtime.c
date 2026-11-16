@@ -11,9 +11,11 @@
 #include "cseries.h"
 #include "game/game.h"
 #include "game/players.h"
+#include "game/game_engine.h"
 #include "objects/objects.h"
 #include "effects/player_effects.h"
 #include "camera/observer.h"
+#include "camera/director.h"
 #include "items/weapons.h"
 #include "units/units.h"
 #undef strnlen
@@ -96,6 +98,25 @@ static void place_local(struct object_datum *object, float x, float y, float z)
  * death (animation, death camera, the player's respawn), instead of walking on at zero health until the host respawns it. */
 static int s_host_seen_alive;
 static int s_host_dead;
+static int s_host_alive_now;
+
+/* The engine asks this when the console's player is dead (game_engine_should_spawn_player): 1 = wait, the host still has the
+ * player dead; 2 = spawn now, the host has it alive again; 0 = the engine's own rule (not in a match, or never seen alive). */
+/* A death the host decided for the console's player (the engine then counts it only: no suicide, no message). */
+int halo_ps2_online_quiet_death(long player_index)
+{
+	(void)player_index;
+	return hcu_chain_online && s_host_dead;
+}
+
+int halo_ps2_online_respawn_gate(long player_index)
+{
+	(void)player_index;
+	if (!hcu_chain_online) return 0;
+	if (s_host_dead) return 1;
+	if (s_host_seen_alive && s_host_alive_now) return 2;
+	return 0;
+}
 
 static void lock_local_damage(void)
 {
@@ -110,6 +131,7 @@ static void lock_local_damage(void)
 static void apply_damage(void);
 static void apply_loadout(void);
 static void apply_sounds(void);
+static void apply_aim(void);
 
 static void apply_tick(void)
 {
@@ -123,6 +145,7 @@ static void apply_tick(void)
 	apply_damage();
 	apply_loadout();
 	apply_sounds();
+	apply_aim();
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
 	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
 	if (object && world_serial && world_serial != s_local_world_serial) {
@@ -172,16 +195,46 @@ static void apply_tick(void)
 		s_body.vy = object->object.translational_velocity.j;
 		s_body.vz = object->object.translational_velocity.k;
 	}
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	{
+		static long last_death_print = -100;
+		long gt = game_time_get();
+		if (!self.alive && gt - last_death_print >= 6) {
+			struct player_datum *pd = player_try_and_get(local_player_get_player_index(0));
+			last_death_print = gt;
+			printf("HALO_PS2_PROBE death gt=%ld obj=%d dead_bit=%d unit=%ld persp=%d timer=%ld deaths=%d\n", gt, object ? 1 : 0,
+				object ? (TEST_FLAG(object->object.damage_flags, _object_dead_bit) ? 1 : 0) : -1, pd ? (long)pd->unit_index : -2L,
+				(int)director_get_perspective(0), pd ? (long)pd->respawn_timer : -1L, pd ? (int)pd->statistics.deaths : -1);
+			{
+				wchar_t wide[96];
+				char narrow[96];
+				int ok = pd ? (int)game_engine_get_state_message(local_player_get_player_index(0), wide, 96) : -1, i;
+				for (i = 0; i < 95 && ok > 0 && wide[i]; ++i) narrow[i] = (char)(wide[i] < 127 ? wide[i] : '?');
+				narrow[i < 95 ? i : 95] = 0;
+				if (ok <= 0) narrow[0] = 0;
+				printf("HALO_PS2_PROBE death-message ok=%d text=\"%s\"\n", ok, narrow);
+			}
+		}
+	}
+	#endif
 	hcu_online_body_record(&s_body, (uint32_t)game_time_get());
 	s_host_dead = !self.alive && s_host_seen_alive;
+	s_host_alive_now = self.alive;
 	if (self.alive) s_host_seen_alive = 1;
 	if (!self.alive) {
+		static long kill_flagged_tick = -1000;
+		long now = game_time_get();
 		s_body.alive = 0;
 		s_body.snap = 1;
 		if (object && s_host_dead && !TEST_FLAG(object->object.damage_flags, _object_dead_bit)) {
-			/* a console unit that respawned before the host did is killed again; no statistics: the host keeps the score */
-			object->object.damage_flags &= ~FLAG(_object_cannot_take_damage_bit);
-			unit_kill_no_statistics(s_local_unit_index);
+			/* The engine's own death, flagged once (again only if it has not taken effect for two seconds): every flagging is
+			 * a kill the engine handles, with its message and respawn penalty, which showed as "committed suicide" over and
+			 * over while the host still had the player dead. No statistics: the host keeps the score. */
+			if (now - kill_flagged_tick > 60) {
+				object->object.damage_flags &= ~FLAG(_object_cannot_take_damage_bit);
+				unit_kill_no_statistics(s_local_unit_index);
+				kill_flagged_tick = now;
+			}
 		}
 		if (object) {
 			object->object.body_vitality = 0.f;
@@ -322,6 +375,26 @@ static long object_tag_by_hash(unsigned long hash)
 	for (i = 0; i < table_count; ++i)
 		if (table_hash[i] == hash) return table_tag[i];
 	return NONE;
+}
+
+/* The red reticle: the host's autoaim level for the console's player replaces the engine's own while AIM packets keep
+ * arriving (a silent link, or no match, gives the engine's back). */
+void halo_ps2_remote_autoaim_set(real level);
+static void apply_aim(void)
+{
+	static uint32_t seen;
+	static long last_tick = -1000;
+	float level;
+	uint32_t count = hcu_link_aim(&level);
+	long now = game_time_get();
+	#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
+	{
+		static float shown = -1.f;
+		if (count && level != shown) { shown = level; printf("HALO_PS2_PROBE aim level=%.2f count=%u\n", (double)level, (unsigned)count); }
+	}
+	#endif
+	if (count != seen) { seen = count; last_tick = now; }
+	halo_ps2_remote_autoaim_set(count && now - last_tick <= 15 ? (real)level : -1.0f);
 }
 
 /* The sound or looping sound tag with that name hash, NONE when the map has none (kept, so a sound this map lacks is

@@ -676,7 +676,8 @@ def main() -> None:
             # The parent (src/stream/hcu_online_runtime.c, in the menu image too) replays the damage effects the Link's
             # player took and moves the weapons it carries into the console's unit; only the parent calls these.
             roots.extend(("player_effect_port_apply_event", "unit_network_add_weapon", "unit_network_forget_weapon",
-                       "object_set_position", "halo_ps2_remote_sound_impulse", "halo_ps2_remote_sound_loop"))
+                       "object_set_position", "halo_ps2_remote_sound_impulse", "halo_ps2_remote_sound_loop", "halo_ps2_remote_autoaim_set",
+                       "halo_ps2_online_respawn_gate", "halo_ps2_online_quiet_death"))
             if args.production_runtime_guest:
                 roots.extend(PRODUCTION_BITMAP_ROOTS)
                 # The parent fills chain-load state before entering CE. A
