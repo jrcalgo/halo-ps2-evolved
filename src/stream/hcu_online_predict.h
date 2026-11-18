@@ -19,6 +19,7 @@ typedef struct hcu_online_body {
 	float history_y[HCU_ONLINE_HISTORY];
 	float history_z[HCU_ONLINE_HISTORY];
 	uint32_t last_serial;
+	uint32_t last_applied_tick; /* the companion's applied tick of the last correction (0xffffffff: none yet) */
 	int snap;
 } hcu_online_body;
 

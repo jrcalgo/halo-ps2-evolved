@@ -1084,6 +1084,10 @@ void hcu_link_queue_control(const hcu_link_control *c)
 		tail = (s_out_tail + 7) & 7;
 		if (s_out[tail][3] == HCU_LINK_CONTROL) {
 			uint16_t seq = rd_u16(s_out[tail] + 6);
+			/* The replaced control never left: keep its button flags, so a press that began and ended between two
+			 * sends (a jump, a melee, a grenade) still reaches the companion once. Held buttons repeat for one
+			 * packet at most. */
+			wr_u32(payload + 5, rd_u32(s_out[tail] + HCU_LINK_HEADER_SIZE + 5) | c->flags);
 			n = hcu_link_encode(s_out[tail], HCU_LINK_PACKET_MAX,
 				HCU_LINK_CONTROL, payload, 32, seq);
 			if (n > 0) s_out_len[tail] = n;

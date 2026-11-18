@@ -234,8 +234,8 @@ typedef struct hcu_link_stats {
 	uint32_t correction_mm_sum;
 	uint32_t correction_mm_max;
 	uint32_t snaps;             /* corrections that snapped */
-	uint32_t row_writes;        /* local player-table row written onto the unit */
-	uint32_t row_write_mm_max;
+	uint32_t row_writes;        /* local player-table rows seen (no longer written onto the unit) */
+	uint32_t row_write_mm_max;  /* largest distance between that row and the unit */
 } hcu_link_stats;
 void hcu_link_stats_get(hcu_link_stats *out, int reset_max);
 void hcu_link_stats_note_rx(uint32_t bytes);

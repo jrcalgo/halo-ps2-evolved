@@ -166,12 +166,15 @@ static void apply_tick(void)
 		for (i = 0; i < player_count; ++i) {
 			if (!players[i].local) continue;
 			if (players[i].alive) {
+				/* The row is the companion's pose now, not at a tick the console has a history for: writing it onto
+				 * the unit undid the local tick ten times a second (up to 20 cm, docs/reports/online-responsiveness-
+				 * baseline-2026-11-18.md). Position comes only from SELF through hcu_online_body_correct; the row's
+				 * distance is still counted, to see how far the two disagree. */
 				{
 					float dx = players[i].x - object->object.position.x, dy = players[i].y - object->object.position.y,
 						dz = players[i].z - object->object.position.z;
 					hcu_link_stats_note_row_write(sqrtf(dx * dx + dy * dy + dz * dz));
 				}
-				place_local(object, players[i].x, players[i].y, players[i].z);
 				object->object.body_vitality = players[i].health;
 				object->object.shield_vitality = players[i].shields;
 			} else {

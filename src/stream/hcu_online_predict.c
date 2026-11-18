@@ -13,6 +13,7 @@ void hcu_online_body_reset(hcu_online_body *body)
 	unsigned i;
 	if (!body) return;
 	memset(body, 0, sizeof *body);
+	body->last_applied_tick = 0xffffffffu;
 	for (i = 0; i < HCU_ONLINE_HISTORY; ++i)
 		body->history_tick[i] = 0xffffffffu;
 }
@@ -42,7 +43,7 @@ static void shift_history(hcu_online_body *body, float dx, float dy, float dz)
 int hcu_online_body_correct(hcu_online_body *body, const hcu_link_self *self)
 {
 	unsigned slot;
-	int found = 0;
+	int found = 0, repeated;
 	float px, py, pz, ex, ey, ez, horiz, dx, dy, dz;
 	if (!body || !self || !self->alive) return 0;
 	body->health = self->health;
@@ -69,6 +70,11 @@ int hcu_online_body_correct(hcu_online_body *body, const hcu_link_self *self)
 	}
 	if (self->serial == body->last_serial) return 0;
 	body->last_serial = self->serial;
+	/* The companion repeats its last applied tick while no new control has reached it (its 0.2 s dead-man): the pose
+	 * then is not the result of that tick, and blending towards it would pull the unit back. A snap-sized
+	 * disagreement (a teleporter, a respawn) still goes through. */
+	repeated = self->applied_tick == body->last_applied_tick;
+	body->last_applied_tick = self->applied_tick;
 	slot = self->applied_tick & (HCU_ONLINE_HISTORY - 1u);
 	if (body->history_tick[slot] == self->applied_tick) {
 		found = 1;
@@ -107,7 +113,7 @@ int hcu_online_body_correct(hcu_online_body *body, const hcu_link_self *self)
 		body->snap = 0;
 		return 1;
 	}
-	if (!found) return 0;
+	if (!found || repeated) return 0;
 	dx = dy = dz = 0.f;
 	if (horiz > SMALL_DISTANCE) {
 		dx = ex * BLEND;

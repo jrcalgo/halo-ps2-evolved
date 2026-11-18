@@ -125,6 +125,46 @@ static int test_correction(void)
 	if (hcu_online_body_correct(&body, &self) != 1) return 32;
 	if (body.x < self.x - 0.01f) return 33;
 	if (hcu_online_remote_accepted(63) != 1 || hcu_online_remote_accepted(64) != 0) return 34;
+	/* A repeated applied tick (the companion's dead-man) never blends... */
+	{
+		float before;
+		hcu_online_body_reset(&body);
+		hcu_online_body_record(&body, 5);
+		self.serial = 10;
+		self.applied_tick = 5;
+		self.x = body.x + 0.1f;
+		self.y = body.y;
+		self.z = body.z;
+		hcu_online_body_correct(&body, &self);
+		before = body.x;
+		self.serial = 11;
+		self.x = before + 0.3f;
+		if (hcu_online_body_correct(&body, &self) != 0 || body.x != before) return 35;
+		/* ...but a snap-sized disagreement at that tick still lands. */
+		self.serial = 12;
+		self.x = before + 10.f;
+		if (hcu_online_body_correct(&body, &self) != 1 || body.x < self.x - 0.01f) return 36;
+	}
+	/* Pose equal to the console's history at that tick: no correction at all, at 0-3 ticks of latency. */
+	{
+		unsigned tick, lag;
+		for (lag = 0; lag <= 3; ++lag) {
+			hcu_online_body_reset(&body);
+			for (tick = 1; tick <= 40; ++tick) {
+				body.x = 0.2f * (float)tick;
+				hcu_online_body_record(&body, tick);
+				if (tick > lag) {
+					self.serial = 100u * lag + tick;
+					self.applied_tick = tick - lag;
+					self.x = 0.2f * (float)(tick - lag);
+					self.y = body.y;
+					self.z = body.z;
+					hcu_online_body_correct(&body, &self);
+					if (body.x != 0.2f * (float)tick) return 37;
+				}
+			}
+		}
+	}
 	return 0;
 }
 
