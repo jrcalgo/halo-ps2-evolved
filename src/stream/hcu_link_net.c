@@ -31,6 +31,7 @@ enum {
 	PHASE_LWIP,
 	PHASE_LINK,
 	PHASE_ADDRESS,
+	PHASE_READY,      /* address up, no directory requested (telemetry-only bring-up) */
 	PHASE_CONNECT,
 	PHASE_CONNECTING,
 	PHASE_UP,
@@ -42,6 +43,8 @@ static int s_fd = -1;
 static int s_lwip_ready;
 static int s_loader_ready;
 static int s_wait;
+static int s_want_connect;
+static void (*s_on_stop)(void);
 static char s_host[16];
 static unsigned s_port;
 static uint8_t s_rx[8192];
@@ -129,12 +132,23 @@ static int bring_lwip(void)
 	result = NetManInit();
 	printf("HALO_PS2_LOCAL link-net netman result=%d\n", result);
 	if (result != 0) return -1;
-	/* Zero addresses, then DHCP. PCSX2 Sockets answers DHCP with
-	 * 192.0.2.100; that subnet is not applied unless the server offers it.
-	 * A real PS2 keeps the router’s address. */
 	memset(&ip, 0, sizeof ip);
 	memset(&mask, 0, sizeof mask);
 	memset(&gateway, 0, sizeof gateway);
+#if defined(HCU_NET_STATIC_IP)
+	/* Static address for a PS2 cabled straight to a PC with no DHCP server
+	 * (telemetry builds; tools/ee-world.mk WORLD_HCU_TELEMETRY). */
+	ip.addr = inet_addr(HCU_NET_STATIC_IP);
+	mask.addr = inet_addr(HCU_NET_STATIC_NETMASK);
+	gateway.addr = inet_addr(HCU_NET_STATIC_GATEWAY);
+	result = ps2ipInit(&ip, &mask, &gateway);
+	printf("HALO_PS2_LOCAL link-net lwip result=%d static=%s\n", result, HCU_NET_STATIC_IP);
+	if (result != 0) return -1;
+	(void)info;
+#else
+	/* Zero addresses, then DHCP. PCSX2 Sockets answers DHCP with
+	 * 192.0.2.100; that subnet is not applied unless the server offers it.
+	 * A real PS2 keeps the router’s address. */
 	result = ps2ipInit(&ip, &mask, &gateway);
 	printf("HALO_PS2_LOCAL link-net lwip result=%d\n", result);
 	if (result != 0) return -1;
@@ -143,8 +157,20 @@ static int bring_lwip(void)
 	result = ps2ip_setconfig(&info);
 	printf("HALO_PS2_LOCAL link-net dhcp result=%d\n", result);
 	if (result != 1) return -1;
+#endif
 	s_lwip_ready = 1;
 	return 0;
+}
+
+/* An address the stack can send from: the static one, or a bound DHCP lease. */
+static int address_ready(t_ip_info *info)
+{
+	if (ps2ip_getconfig("sm0", info) != 1 || !info->ipaddr.s_addr) return 0;
+#if defined(HCU_NET_STATIC_IP)
+	return 1;
+#else
+	return info->dhcp_status == DHCP_STATE_BOUND;
+#endif
 }
 
 static int socket_ready(int writing)
@@ -285,13 +311,17 @@ int hcu_link_net_start(const char *host, unsigned port)
 	/* A socket that is already up still needs HELLO. Re-entering Online
 	 * clears the list, and LIST alone is not a new session. */
 	hcu_link_queue_hello("ps2");
+	s_want_connect = 1;
 	if (s_phase == PHASE_UP && s_fd >= 0) return 0;
+	if (s_phase == PHASE_READY) {
+		s_phase = PHASE_CONNECT;
+		return 0;
+	}
 	if (s_phase == PHASE_IDLE || s_phase == PHASE_FAILED || s_phase == PHASE_UP) {
 		s_wait = 0;
 		if (!s_lwip_ready)
 			s_phase = PHASE_MODULES;
-		else if (ps2ip_getconfig("sm0", &info) == 1 && info.ipaddr.s_addr &&
-			info.dhcp_status == DHCP_STATE_BOUND)
+		else if (address_ready(&info))
 			s_phase = PHASE_CONNECT;
 		else
 			s_phase = PHASE_LINK;
@@ -308,6 +338,7 @@ void hcu_link_net_disconnect(void)
 	s_tx_len = 0;
 	s_tx_off = 0;
 	s_rx_len = 0;
+	s_want_connect = 0;
 	if (s_phase == PHASE_UP || s_phase == PHASE_CONNECT || s_phase == PHASE_CONNECTING)
 		s_phase = PHASE_IDLE;
 }
@@ -317,6 +348,7 @@ void hcu_link_net_stop(void)
 	/* Full shutdown for the LoadExec handoff. The caller then resets the
 	 * IOP. Ordinary reconnect uses disconnect and leaves the stack up. */
 	hcu_link_net_disconnect();
+	if (s_on_stop) s_on_stop();
 	if (s_lwip_ready) {
 		ps2ipDeinit();
 		s_lwip_ready = 0;
@@ -368,12 +400,11 @@ void hcu_link_net_pump(void)
 		if (++s_wait > 1000) fail("THE NETWORK DID NOT START");
 		return;
 	case PHASE_ADDRESS:
-		if (ps2ip_getconfig("sm0", &info) == 1 && info.ipaddr.s_addr &&
-			info.dhcp_status == DHCP_STATE_BOUND) {
+		if (address_ready(&info)) {
 			printf("HALO_PS2_LOCAL link-net address=%s dhcp=%d state=%d\n",
 				inet_ntoa(info.ipaddr), info.dhcp_enabled, info.dhcp_status);
 			s_wait = 0;
-			s_phase = PHASE_CONNECT;
+			s_phase = s_want_connect ? PHASE_CONNECT : PHASE_READY;
 			return;
 		}
 		if (++s_wait > 1000) fail("THE NETWORK DID NOT START");
@@ -387,6 +418,32 @@ void hcu_link_net_pump(void)
 	default:
 		return;
 	}
+}
+
+int hcu_link_net_up(void)
+{
+	t_ip_info info;
+	return s_lwip_ready && s_phase != PHASE_FAILED && s_phase != PHASE_MODULES &&
+		s_phase != PHASE_LWIP && s_phase != PHASE_LINK && s_phase != PHASE_ADDRESS &&
+		address_ready(&info);
+}
+
+void hcu_link_net_pump_until_address(void)
+{
+	t_ip_info info;
+	if (s_phase == PHASE_IDLE) {
+		s_wait = 0;
+		if (!s_lwip_ready) s_phase = PHASE_MODULES;
+		else if (address_ready(&info)) s_phase = PHASE_READY;
+		else s_phase = PHASE_LINK;
+	}
+	/* Only the bring-up phases: never opens the directory connection. */
+	if (s_phase >= PHASE_MODULES && s_phase <= PHASE_ADDRESS) hcu_link_net_pump();
+}
+
+void hcu_link_net_on_stop(void (*fn)(void))
+{
+	s_on_stop = fn;
 }
 
 #else
@@ -410,6 +467,12 @@ void hcu_link_net_disconnect(void) {}
 void hcu_link_net_stop(void) {}
 
 int hcu_link_net_failed(void) { return 0; }
+
+int hcu_link_net_up(void) { return 0; }
+
+void hcu_link_net_pump_until_address(void) {}
+
+void hcu_link_net_on_stop(void (*fn)(void)) { (void)fn; }
 
 void hcu_link_net_pump(void)
 {
