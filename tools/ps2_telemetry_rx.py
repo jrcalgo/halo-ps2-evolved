@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""Receive and decode the PS2 guest's binary telemetry (src/stream/hcu_telemetry.c).
+
+Live:   python3 tools/ps2_telemetry_rx.py [--bind 0.0.0.0] [--port 18195] [--out build/telemetry]
+File:   python3 tools/ps2_telemetry_rx.py --file STREAM [--out DIR]
+        STREAM holds datagrams each prefixed by its length (u16 little-endian): the host test's
+        stream and the memory-card dump (mc0:/HALOPS2/TELEM.BIN after its 16-byte header) use it.
+
+Per session (a new id per console boot) it writes <out>/<date>/<session>.bin (raw datagrams, the source
+of truth, length-prefixed as above) and <session>.jsonl (one object per record, plus gap/late/dup notes).
+Live mode prints a summary each second. Wire format: src/stream/hcu_telemetry_wire.h.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import socket
+import struct
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CLOCK_HZ = 294_912_000
+CYCLES_PER_MS = CLOCK_HZ / 1000.0
+WRAP = 1 << 32
+HEADER = struct.Struct("<2sBBIII")
+RECORD_HEAD = struct.Struct("<BBI")
+VERSION = 1
+REORDER_WINDOW = 8
+
+FRAME_FIELDS = ("frame", "period", "work", "present", "spu", "spu_max", "sender", "flags")
+OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynamic_sim", "tags", "bsp",
+               "render_chunks", "render_texture", "decoded_asset_residency", "gs_window", "gs_texture",
+               "streaming", "scratch", "dma", "audio_requests")
+OWNER_FIELDS = ("used", "high", "failures", "resets")
+EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event"}
+
+
+def fnv1a(text: str) -> int:
+    value = 2166136261
+    for byte in text.encode():
+        value = ((value ^ byte) * 16777619) & 0xFFFFFFFF
+    return value
+
+
+PHASES = {fnv1a(name): name for name in ("map-empty", "map-loaded", "map-released", "bound", "before-shell",
+                                           "after-shell", "shutdown")}
+
+
+class DecodeError(ValueError):
+    pass
+
+
+def parse_datagram(data: bytes) -> tuple[dict, list[tuple[int, int, tuple[int, ...]]]]:
+    """Header dict and records as (type, ee_count, payload words)."""
+    if len(data) < HEADER.size:
+        raise DecodeError("short datagram")
+    magic, version, flags, session, seq, dropped = HEADER.unpack_from(data)
+    if magic != b"TH":
+        raise DecodeError("bad magic")
+    if version != VERSION:
+        raise DecodeError(f"unsupported version {version}")
+    records = []
+    at = HEADER.size
+    while at < len(data):
+        if at + RECORD_HEAD.size > len(data):
+            raise DecodeError("truncated record head")
+        kind, words, count = RECORD_HEAD.unpack_from(data, at)
+        at += RECORD_HEAD.size
+        end = at + words * 4
+        if end > len(data):
+            raise DecodeError("truncated record payload")
+        records.append((kind, count, struct.unpack_from(f"<{words}I", data, at)))
+        at = end
+    return {"flags": flags, "session": session, "seq": seq, "ring_dropped": dropped}, records
+
+
+def record_object(kind: int, payload: tuple[int, ...]) -> dict:
+    if kind == 1:
+        out = dict(zip(FRAME_FIELDS, payload))
+        for key in ("period", "work", "present", "spu", "spu_max", "sender"):
+            if key in out:
+                out[key + "_ms"] = round(out[key] / CYCLES_PER_MS, 3)
+        if "flags" in out:
+            out["decimation"] = 1 << (out["flags"] & 0xFF)
+            out["net_up"] = bool(out["flags"] & 0x100)
+        return out
+    if kind == 2:
+        rows = [payload[i:i + len(OWNER_FIELDS)] for i in range(0, len(payload), len(OWNER_FIELDS))]
+        return {"owners": {name: dict(zip(OWNER_FIELDS, row)) for name, row in zip(OWNER_NAMES, rows)}}
+    if kind == 3 and len(payload) >= 3:
+        code, a, b = payload[:3]
+        out = {"event": EVENT_NAMES.get(code, f"code-{code}"), "a": a, "b": b}
+        if code == 2:
+            out["phase"] = PHASES.get(a, f"{a:08x}")
+            out["cycle"] = b
+        return out
+    return {"payload": list(payload)}
+
+
+@dataclass
+class Session:
+    session: int
+    expected: int | None = None
+    pending: dict = field(default_factory=dict)
+    delivered: set = field(default_factory=set)
+    last_count: int | None = None
+    wraps: int = 0
+    last_host: float | None = None
+    datagrams: int = 0
+    gaps: int = 0
+    late: int = 0
+    duplicates: int = 0
+    ring_dropped: int = 0
+    frames: int = 0
+    worst_period_ms: float = 0.0
+
+
+class Receiver:
+    """Orders datagrams per session, unwraps Count, and emits JSON objects through `emit`."""
+
+    def __init__(self, emit, raw=None):
+        self.emit = emit
+        self.raw = raw
+        self.current: Session | None = None
+        self.sessions: dict[int, Session] = {}
+
+    def feed(self, data: bytes, host_time: float | None = None) -> None:
+        try:
+            header, records = parse_datagram(data)
+        except DecodeError as error:
+            self.emit({"note": "undecodable", "error": str(error), "bytes": len(data)})
+            return
+        state = self.sessions.get(header["session"])
+        if state is None:
+            if self.current is not None:
+                self.finish(self.current)
+            state = Session(header["session"])
+            self.sessions[header["session"]] = state
+            self.current = state
+            self.emit({"note": "session", "session": header["session"]})
+        if self.raw:
+            self.raw(state.session, data)
+        seq = header["seq"]
+        if seq in state.delivered or seq in state.pending:
+            state.duplicates += 1
+            self.emit({"note": "duplicate", "session": state.session, "seq": seq})
+            return
+        if state.expected is not None and seq < state.expected:
+            state.late += 1
+            state.delivered.add(seq)
+            self.emit({"note": "late", "session": state.session, "seq": seq, "records": len(records)})
+            for kind, count, payload in records:
+                self.emit({"session": state.session, "seq": seq, "late": True,
+                           "type": TYPE_NAMES.get(kind, kind), "raw_count": count, **record_object(kind, payload)})
+            return
+        state.pending[seq] = (header, records, host_time)
+        if state.expected is None:
+            state.expected = seq
+        self._drain(state, force=False)
+
+    def _drain(self, state: Session, force: bool) -> None:
+        while state.pending:
+            if state.expected in state.pending:
+                header, records, host_time = state.pending.pop(state.expected)
+                self._deliver(state, header, records, host_time)
+                state.expected += 1
+                continue
+            if not force and len(state.pending) <= REORDER_WINDOW:
+                return
+            following = min(state.pending)
+            missing = following - state.expected
+            state.gaps += missing
+            self.emit({"note": "gap", "session": state.session, "from_seq": state.expected, "missing": missing})
+            state.expected = following
+
+    def _unwrap(self, state: Session, count: int, host_time: float | None) -> int:
+        if state.last_count is None:
+            state.last_count = count
+            state.last_host = host_time
+            return count
+        delta = (count - state.last_count) % WRAP
+        if host_time is not None and state.last_host is not None:
+            # Silence longer than a wrap (cable out): the host clock says how many wraps went by.
+            extra = round(((host_time - state.last_host) * CLOCK_HZ - delta) / WRAP)
+            if extra > 0:
+                state.wraps += extra
+        if count < state.last_count and delta < WRAP // 2:
+            state.wraps += 1
+        state.last_count = count
+        if host_time is not None:
+            state.last_host = host_time
+        return state.wraps * WRAP + count
+
+    def _deliver(self, state: Session, header: dict, records, host_time) -> None:
+        state.delivered.add(header["seq"])
+        state.datagrams += 1
+        if header["ring_dropped"] > state.ring_dropped:
+            self.emit({"note": "ring-dropped", "session": state.session, "seq": header["seq"],
+                       "records": header["ring_dropped"] - state.ring_dropped})
+            state.ring_dropped = header["ring_dropped"]
+        for kind, count, payload in records:
+            cycles = self._unwrap(state, count, host_time)
+            obj = record_object(kind, payload)
+            if kind == 1:
+                state.frames += 1
+                state.worst_period_ms = max(state.worst_period_ms, obj.get("period_ms", 0.0))
+            self.emit({"session": state.session, "seq": header["seq"], "type": TYPE_NAMES.get(kind, kind),
+                       "cycles": cycles, "ms": round(cycles / CYCLES_PER_MS, 3), **obj})
+
+    def finish(self, state: Session) -> None:
+        self._drain(state, force=True)
+        self.emit({"note": "summary", "session": state.session, "datagrams": state.datagrams, "gaps": state.gaps,
+                   "late": state.late, "duplicates": state.duplicates, "ring_dropped": state.ring_dropped,
+                   "frames": state.frames, "worst_period_ms": round(state.worst_period_ms, 3)})
+
+    def close(self) -> None:
+        if self.current is not None:
+            self.finish(self.current)
+            self.current = None
+
+
+def read_stream(path: Path):
+    data = path.read_bytes()
+    at = 0
+    while at + 2 <= len(data):
+        (length,) = struct.unpack_from("<H", data, at)
+        at += 2
+        if length == 0 or at + length > len(data):
+            break
+        yield data[at:at + length]
+        at += length
+
+
+class SessionFiles:
+    def __init__(self, out: Path):
+        self.dir = out / _dt.date.today().isoformat()
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.json = {}
+        self.bin = {}
+
+    def _name(self, session: int) -> str:
+        return f"{session:08x}"
+
+    def raw(self, session: int, data: bytes) -> None:
+        handle = self.bin.get(session)
+        if handle is None:
+            handle = self.bin[session] = (self.dir / (self._name(session) + ".bin")).open("ab")
+        handle.write(struct.pack("<H", len(data)) + data)
+        handle.flush()
+
+    def emit(self, obj: dict) -> None:
+        session = obj.get("session")
+        key = session if session is not None else 0
+        handle = self.json.get(key)
+        if handle is None:
+            name = self._name(session) if session is not None else "unsessioned"
+            handle = self.json[key] = (self.dir / (name + ".jsonl")).open("a")
+        handle.write(json.dumps(obj, separators=(",", ":")) + "\n")
+        handle.flush()
+
+    def close(self) -> None:
+        for handle in (*self.json.values(), *self.bin.values()):
+            handle.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--bind", default="0.0.0.0")
+    parser.add_argument("--port", type=int, default=18195)
+    parser.add_argument("--out", type=Path, default=ROOT / "build/telemetry")
+    parser.add_argument("--file", type=Path, help="decode a saved length-prefixed stream instead of listening")
+    args = parser.parse_args()
+    files = SessionFiles(args.out)
+    summary = {"frames": 0, "worst": 0.0, "gaps": 0}
+
+    def emit(obj):
+        files.emit(obj)
+        if obj.get("type") == "frame":
+            summary["frames"] += 1
+            summary["worst"] = max(summary["worst"], obj.get("period_ms", 0.0))
+        elif obj.get("note") in ("gap", "session", "summary", "undecodable"):
+            print(json.dumps(obj), flush=True)
+
+    receiver = Receiver(emit, files.raw)
+    try:
+        if args.file:
+            for datagram in read_stream(args.file):
+                receiver.feed(datagram)
+            receiver.close()
+            return 0
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((args.bind, args.port))
+        sock.settimeout(1.0)
+        print(f"ps2-telemetry: listening on {args.bind}:{args.port}, writing {files.dir}", flush=True)
+        last = time.monotonic()
+        while True:
+            try:
+                data, _peer = sock.recvfrom(65535)
+                receiver.feed(data, time.time())
+            except socket.timeout:
+                pass
+            now = time.monotonic()
+            if now - last >= 1.0:
+                state = receiver.current
+                if state is not None:
+                    print(f"session={state.session:08x} records/s frames={summary['frames']} "
+                          f"worst_ms={summary['worst']:.1f} gaps={state.gaps} ring_dropped={state.ring_dropped} "
+                          f"late={state.late} dup={state.duplicates}", flush=True)
+                summary.update(frames=0, worst=0.0)
+                last = now
+    except KeyboardInterrupt:
+        receiver.close()
+        return 0
+    finally:
+        files.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
