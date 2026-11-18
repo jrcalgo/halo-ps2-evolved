@@ -1,0 +1,119 @@
+From 4c3d6d137bef33bbdebbb40cb3861ec8c0990d36 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 14:59:35 -0500
+Subject: [PATCH] PS2 link v3: the player table carries the game tick; players
+ and self at HALO_PS2_LINK_SNAPSHOT_HZ (15)
+
+H6 version 3. The table's header gains the companion's game tick, so the console can
+space remote players' places by when they were taken, not by when TCP delivered them.
+Players, their controls and SELF go at HALO_PS2_LINK_SNAPSHOT_HZ (default 15, 1-30);
+the world list every 0.3 s. The send clock keeps its cadence.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 37 ++++++++++++++++++++++++++-------
+ port/linux/src/posix_ps2_link.c |  2 +-
+ 2 files changed, 31 insertions(+), 8 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index f632ae15..4e1cc87a 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -510,13 +510,31 @@ static void put_u32(unsigned char *dst, unsigned value)
+ 
+ /* Whole table in one bounded packet: an incomplete TCP frame cannot become a
+  * visible partial world. The PS2 checks the serial before publication. */
++/* Players, their controls and the console's own pose go HALO_PS2_LINK_SNAPSHOT_HZ times a second (default 15: each
++ * TCP segment the console receives costs its lwIP ~0.7 ms of EE, docs/reports/online-responsiveness-baseline-2026-11-18.md);
++ * the world list every 0.3 s. */
++static float snapshot_period(void)
++{
++	static float period;
++	if (period <= 0.f) {
++		const char *hz = getenv("HALO_PS2_LINK_SNAPSHOT_HZ");
++		float rate = hz ? (float)atof(hz) : 15.f;
++		if (rate < 1.f) rate = 1.f;
++		if (rate > 30.f) rate = 30.f;
++		period = 1.f / rate;
++	}
++	return period;
++}
++
+ static void send_player_snapshot(void)
+ {
+-	unsigned char payload[5 + 16 * 36];
++	unsigned char payload[9 + 16 * 36];
+ 	long index;
+-	int count = 0, at = 5;
++	int count = 0, at = 9;
+ 	if (!player_data || !game_engine_running()) return;
+ 	put_u32(payload, ++s_world_serial);
++	/* the game tick these places are at: the console spaces its samples by it, not by when TCP delivered them */
++	put_u32(payload + 5, (unsigned)game_time_get());
+ 	for (index = data_next_index(player_data, NONE); index != NONE && count < 16;
+ 		index = data_next_index(player_data, index)) {
+ 		struct player_datum *player = player_try_and_get(index);
+@@ -646,7 +664,8 @@ static void send_player_controls(void)
+  * each complete record preserves the native datum generation. */
+ /* The console's link is a TCP stream through an emulated or real PS2 network adapter that stalls the console when it is
+  * flooded: the world list goes at 10 Hz, only the objects the console can draw usefully near its unit, nearest first. */
+-#define PS2_WORLD_SEND_EVERY 3
++#define PS2_WORLD_SEND_PERIOD 0.3f
++static float s_world_wait = PS2_WORLD_SEND_PERIOD;
+ #define PS2_WORLD_NEAR_MAX 32
+ 
+ struct ps2_world_pick {
+@@ -663,9 +682,9 @@ static void send_world_objects(void)
+ 	struct object_datum *self = NULL;
+ 	long index;
+ 	int count = 0, pick_count = 0, at = 5, i;
+-	static int s_calls;
+ 	if (!game_engine_running()) return;
+-	if ((s_calls++ % PS2_WORLD_SEND_EVERY) != 0) return;
++	if (s_world_wait < PS2_WORLD_SEND_PERIOD) return;
++	s_world_wait = 0.f;
+ 	if (getenv("HALO_PS2_LINK_NO_WORLD")) return; /* a test: the console without the world's objects */
+ 	if (player_data) {
+ 		for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
+@@ -1252,6 +1271,7 @@ static void begin_join(struct ps2_row *row)
+ 	s_retry_at = 1.5f;
+ 	s_score_wait = 0.f;
+ 	s_snapshot_wait = 0.f;
++	s_world_wait = PS2_WORLD_SEND_PERIOD;
+ 	send_status("JOINING");
+ 	platform_log("OpenCE link: joining %s's game (%s)", s_join_name, s_join_map);
+ }
+@@ -1506,12 +1526,15 @@ static void host_update(boolean main_menu_loaded, real seconds)
+ 	if (s_loaded && ps2_link_io_connected() && game_engine_running()) {
+ 		s_score_wait += seconds;
+ 		s_snapshot_wait += seconds;
++		s_world_wait += seconds;
+ 		if (s_resumed && s_score_wait >= 0.5f) {
+ 			s_score_wait = 0.f;
+ 			send_scores();
+ 		}
+-		if (s_resumed && s_snapshot_wait >= 0.1f) {
+-			s_snapshot_wait = 0.f;
++		if (s_resumed && s_snapshot_wait >= snapshot_period()) {
++			/* keep the cadence (a late frame does not push every later send back), but never queue a burst */
++			s_snapshot_wait -= snapshot_period();
++			if (s_snapshot_wait > snapshot_period()) s_snapshot_wait = 0.f;
+ 			send_player_snapshot();
+ 			send_player_controls();
+ 			send_world_objects();
+diff --git a/port/linux/src/posix_ps2_link.c b/port/linux/src/posix_ps2_link.c
+index f5d4541c..ea3eeeeb 100644
+--- a/port/linux/src/posix_ps2_link.c
++++ b/port/linux/src/posix_ps2_link.c
+@@ -11,7 +11,7 @@
+ #include <sys/socket.h>
+ #include <unistd.h>
+ 
+-#define H6_VERSION 2
++#define H6_VERSION 3 /* 3: the player table carries the companion's game tick */
+ #define H6_MAX 4104
+ #define USB_MAX 8192
+ 
+-- 
+2.43.0
+

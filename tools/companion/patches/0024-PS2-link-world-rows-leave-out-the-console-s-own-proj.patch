@@ -1,0 +1,51 @@
+From 192104d5074ce4bf288f2fab26d903ca60596d36 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 15:47:41 -0500
+Subject: [PATCH] PS2 link: world rows leave out the console's own projectiles
+
+The console fires its own rounds and draws them; the host's copy came back a round trip
+later as a second rocket or plasma bolt.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index c53a47bc..4638901b 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -680,7 +680,7 @@ static void send_world_objects(void)
+ 	struct object_iterator iterator;
+ 	struct object_datum *object;
+ 	struct object_datum *self = NULL;
+-	long index;
++	long index, self_player = NONE, self_unit = NONE;
+ 	int count = 0, pick_count = 0, at = 5, i;
+ 	if (!game_engine_running()) return;
+ 	if (s_world_wait < PS2_WORLD_SEND_PERIOD) return;
+@@ -690,6 +690,8 @@ static void send_world_objects(void)
+ 		for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
+ 			struct player_datum *player = player_try_and_get(index);
+ 			if (!player || player->quit_out_of_game || player->local_player_index < 0) continue;
++			self_player = index;
++			self_unit = player->unit_index;
+ 			if (player->unit_index != NONE) {
+ 				self = object_try_and_get(player->unit_index);
+ 				/* seated: the vehicle's place (the seat's own position is relative to it) */
+@@ -708,6 +710,12 @@ static void send_world_objects(void)
+ 		int slot;
+ 		/* A carried weapon or a seated passenger has no position of its own. */
+ 		if (object->object.parent_object_index != NONE) continue;
++		/* The console fires its own rounds and draws them itself: a copy from here would be a second one, a round trip
++		 * behind. */
++		if (object->object.type == _object_type_projectile &&
++			((self_player != NONE && object->object.owner_player_index == self_player) ||
++			 (self_unit != NONE && object->object.owner_object_index == self_unit)))
++			continue;
+ 		dx = self ? object->object.position.x - self->object.position.x : 0.f;
+ 		dy = self ? object->object.position.y - self->object.position.y : 0.f;
+ 		dz = self ? object->object.position.z - self->object.position.z : 0.f;
+-- 
+2.43.0
+

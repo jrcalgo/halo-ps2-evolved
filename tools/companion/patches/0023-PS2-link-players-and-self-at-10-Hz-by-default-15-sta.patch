@@ -1,0 +1,42 @@
+From 42c58e1f5871cf1b122e8f086565df487806bde6 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 15:47:41 -0500
+Subject: [PATCH] PS2 link: players and self at 10 Hz by default (15 stalled
+ the console's IOP in PCSX2)
+
+At HALO_PS2_LINK_SNAPSHOT_HZ=15 every PCSX2 match froze a few frames in, with a CD read
+timing out 20 s later; at 10 the same console code ran whole matches. The rate stays
+settable for a hardware test.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 4e1cc87a..c53a47bc 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -510,15 +510,15 @@ static void put_u32(unsigned char *dst, unsigned value)
+ 
+ /* Whole table in one bounded packet: an incomplete TCP frame cannot become a
+  * visible partial world. The PS2 checks the serial before publication. */
+-/* Players, their controls and the console's own pose go HALO_PS2_LINK_SNAPSHOT_HZ times a second (default 15: each
+- * TCP segment the console receives costs its lwIP ~0.7 ms of EE, docs/reports/online-responsiveness-baseline-2026-11-18.md);
+- * the world list every 0.3 s. */
++/* Players, their controls and the console's own pose go HALO_PS2_LINK_SNAPSHOT_HZ times a second (default 10; each
++ * TCP segment the console receives costs its lwIP ~0.7 ms of EE, and at 15 the console's IOP stalled a disc read at the
++ * start of every PCSX2 match, docs/reports/online-responsiveness-baseline-2026-11-18.md); the world list every 0.3 s. */
+ static float snapshot_period(void)
+ {
+ 	static float period;
+ 	if (period <= 0.f) {
+ 		const char *hz = getenv("HALO_PS2_LINK_SNAPSHOT_HZ");
+-		float rate = hz ? (float)atof(hz) : 15.f;
++		float rate = hz ? (float)atof(hz) : 10.f;
+ 		if (rate < 1.f) rate = 1.f;
+ 		if (rate > 30.f) rate = 30.f;
+ 		period = 1.f / rate;
+-- 
+2.43.0
+

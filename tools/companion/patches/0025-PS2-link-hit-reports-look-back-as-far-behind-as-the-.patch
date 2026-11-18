@@ -1,0 +1,85 @@
+From b754e7ef5053df70451963321156de14f6f4777d Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 15:47:41 -0500
+Subject: [PATCH] PS2 link: hit reports look back as far behind as the console
+ draws the other players
+
+The console's control (H6 v3, bytes 32-35) carries the tick it draws the other players
+at; the companion moves its hit reports' host_time back by how far that is behind it
+(at most 2 s, inside the host's 3 s report age), so the host checks the hit against
+where the console's player saw the target.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_damage.c |  6 ++++++
+ port/linux/game/ps2_link_host.c  | 16 ++++++++++++++++
+ 2 files changed, 22 insertions(+)
+
+diff --git a/port/linux/game/network_damage.c b/port/linux/game/network_damage.c
+index d0434e5a..9b101b15 100644
+--- a/port/linux/game/network_damage.c
++++ b/port/linux/game/network_damage.c
+@@ -790,6 +790,12 @@ boolean network_damage_deals(
+ 			report->region_index = region_index;
+ 			report->material_index = material_index;
+ 			report->host_time = distributed_latest_host_time();
++			/* port: the PS2 link's console draws the other players behind this machine; its hits look back as far */
++			{
++				extern long ps2_link_host_view_lag_ticks(void) __attribute__((weak));
++				if (ps2_link_host_view_lag_ticks && report->host_time != NONE)
++					report->host_time -= ps2_link_host_view_lag_ticks();
++			}
+ 			if (object_normal)
+ 			{
+ 				report->object_normal = *object_normal;
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 4638901b..7b62f505 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -111,6 +111,8 @@ static unsigned s_sent_signature;
+ static float s_push_wait;
+ static int s_quiet_refresh;
+ static unsigned char s_control[32];
++/* the companion's tick the console draws the other players at (H6 v3 control, bytes 32-35); 0 = none */
++static unsigned s_console_view_tick;
+ static int s_have_control;
+ static float s_control_age;
+ static unsigned s_control_applied_tick = 0xffffffffu;
+@@ -1269,6 +1271,7 @@ static void begin_join(struct ps2_row *row)
+ 	s_resumed = 0;
+ 	s_have_control = 0;
+ 	s_control_applied_tick = 0xffffffffu;
++	s_console_view_tick = 0u;
+ 	s_self_pose.valid = 0;
+ 	s_join_sent = 0;
+ 	s_player_added = 0;
+@@ -1329,6 +1332,8 @@ static void on_packet(int type, const unsigned char *payload, int len)
+ 			begin_join(row);
+ 	} else if (type == PS2_CONTROL && len >= 32) {
+ 		memcpy(s_control, payload, 32);
++		s_console_view_tick = len >= 36 ? ((unsigned)payload[32] << 24) | ((unsigned)payload[33] << 16) |
++			((unsigned)payload[34] << 8) | payload[35] : 0u;
+ 		s_have_control = 1;
+ 		s_control_age = 0.f;
+ 	}
+@@ -1343,6 +1348,17 @@ static float rd_f32(const unsigned char *p)
+ 	return value;
+ }
+ 
++/* How many ticks the console draws the other players behind this machine: its render clock plus the link. A hit the
++ * console's player lands was aimed at players that far in the past, so the host looks back that much further
++ * (network_damage.c). At most 2 s. */
++long ps2_link_host_view_lag_ticks(void)
++{
++	long lag;
++	if (!s_active || !s_have_control || !s_console_view_tick || !ps2_link_io_connected()) return 0;
++	lag = game_time_get() - (long)s_console_view_tick;
++	return lag < 0 ? 0 : lag > 60 ? 60 : lag;
++}
++
+ void ps2_link_host_after_control(void)
+ {
+ 	struct player_control *control;
+-- 
+2.43.0
+
