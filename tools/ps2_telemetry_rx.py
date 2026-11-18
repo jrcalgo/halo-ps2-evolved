@@ -38,7 +38,11 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
 EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
-TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link"}
+LINK_FIELDS = ("frame", "rx_bytes", "packets", "player_tables", "self_packets", "world_tables", "sound_packets",
+               "control_tables", "rejected", "seq_skips", "seq_reorders", "send_blocked", "tx_dropped", "tx_replaced",
+               "tx_depth_max", "service_cycles", "apply_cycles", "corrections", "correction_mm_sum",
+               "correction_mm_max", "snaps", "row_writes", "row_write_mm_max")
 SPIKE_PHASES = {1: "work", 2: "present", 3: "outside"}
 COUNTER_FIELDS = ("frame", "objects_drawn", "triangles", "fx_drawn", "effects_selected", "model_misses",
                   "texture_misses", "voices_active", "voices_refused", "disc_bytes", "disc_cycles",
@@ -137,11 +141,17 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
         if "disc_cycles" in out:
             out["disc_ms"] = round(out.pop("disc_cycles") / CYCLES_PER_MS, 3)
         return out
+    if kind == 7:
+        out = dict(zip(LINK_FIELDS, payload))
+        for key in ("service_cycles", "apply_cycles"):
+            if key in out:
+                out[key.replace("_cycles", "_ms")] = round(out.pop(key) / CYCLES_PER_MS, 3)
+        return out
     if kind == 6 and len(payload) >= 4:
         _frame, flags, vitals, map_hash = payload[:4]
         return {"frame": _frame, "firing": bool(flags & 1), "zoom": ((flags >> 1) & 7) - 1 if flags & 0xE else None,
                 "vehicle": bool(flags & 0x10), "alive": bool(flags & 0x20), "unit_trigger": bool(flags & 0x40),
-                "zoom_button": bool(flags & 0x80), "views": (flags >> 8) & 0xF,
+                "zoom_button": bool(flags & 0x80), "grenade_button": bool(flags & 0x1000), "views": (flags >> 8) & 0xF,
                 "players": (flags >> 16) & 0xFF, "local_players": flags >> 24,
                 "body": round((vitals & 0xFF) / 255, 3), "shield": round(((vitals >> 8) & 0xFF) / 255, 3),
                 "ammo": (vitals >> 16) & 0xFF, "map": f"{map_hash:08x}"}

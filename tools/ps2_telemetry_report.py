@@ -61,7 +61,7 @@ def load(path: Path) -> dict[int, dict]:
     for line in path.open():
         obj = json.loads(line)
         kind = obj.get("type")
-        if kind not in ("frame", "probe", "counters", "context") or obj.get("frame") is None:
+        if kind not in ("frame", "probe", "counters", "context", "link") or obj.get("frame") is None:
             continue
         entry = frames.setdefault(obj["frame"], {})
         entry[kind] = obj["probe"] if kind == "probe" else obj
@@ -123,9 +123,85 @@ def summarise(frames: dict[int, dict], skip: int) -> dict:
                                    if k in context},
                        "counts": {k: counters[k] for k in COUNTS if counters.get(k)}})
     periods = [e["frame"]["period_ms"] for e in steady]
+    link = link_summary(frames, skip)
+    if link:
+        classify_spikes(spikes, link)
     return {"frames": len(steady), "skipped_first": skip,
             "fps_mean": round(1000.0 / statistics.mean(periods), 2) if periods else None,
-            "late_over_34_5ms": sum(p > 34.5 for p in periods), "phases": table, "spikes": spikes}
+            "late_over_34_5ms": sum(p > 34.5 for p in periods), "phases": table, "spikes": spikes, "link": link}
+
+
+STREAMS = ("player_tables", "self_packets", "world_tables")
+
+
+def link_summary(frames: dict[int, dict], skip: int) -> dict | None:
+    """Online only: how often each stream arrived (in ms, from the frames' own periods), what the link cost per frame,
+    and how far the local unit was corrected. A frame's LINK record counts what arrived during that frame."""
+    numbers = [n for n in sorted(frames) if n > skip and "link" in frames[n] and "frame" in frames[n]]
+    if not numbers:
+        return None
+    clock, t = {}, 0.0
+    for n in numbers:
+        clock[n] = t
+        t += frames[n]["frame"]["period_ms"]
+    arrivals: dict[str, list[float]] = {}
+    age: dict[str, dict[int, float]] = {}
+    for stream in STREAMS:
+        last, gaps, ages = None, [], {}
+        for n in numbers:
+            if last is not None:
+                ages[n] = clock[n] - last
+            if frames[n]["link"].get(stream):
+                if last is not None:
+                    gaps.append(clock[n] - last)
+                last = clock[n]
+        arrivals[stream] = gaps
+        age[stream] = ages
+    def dist(values):
+        if not values:
+            return None
+        return {"n": len(values), "p50": round(pct(values, 0.5), 1), "p95": round(pct(values, 0.95), 1),
+                "p99": round(pct(values, 0.99), 1), "max": round(max(values), 1)}
+    links = [frames[n]["link"] for n in numbers]
+    # A hold: a stream arrived more than twice its median interval after the previous one (the pose froze).
+    holds = {}
+    for stream in STREAMS:
+        gaps = arrivals[stream]
+        median = pct(gaps, 0.5) if gaps else 0.0
+        holds[stream] = sum(g > 2 * median for g in gaps) if median else 0
+    corrections = [l["correction_mm_sum"] / l["corrections"] for l in links if l.get("corrections")]
+    cost = [l.get("service_ms", 0.0) + l.get("apply_ms", 0.0) for l in links]
+    totals = {k: sum(l.get(k, 0) for l in links) for k in ("rx_bytes", "seq_skips", "seq_reorders", "rejected",
+                                                          "send_blocked", "tx_dropped", "tx_replaced", "snaps",
+                                                          "row_writes", "corrections")}
+    seconds = t / 1000.0
+    return {"frames": len(numbers), "seconds": round(seconds, 1),
+            "rx_kbit_s": round(totals["rx_bytes"] * 8 / 1000.0 / seconds, 1) if seconds else None,
+            "interval_ms": {s: dist(arrivals[s]) for s in STREAMS},
+            "cost_ms": dist(cost),
+            "correction_mm": dist(corrections),
+            "row_write_mm_max": max((l.get("row_write_mm_max", 0) for l in links), default=0),
+            "totals": totals, "holds": holds,
+            "_age": age,
+            "_cost": {n: frames[n]["link"].get("service_ms", 0.0) + frames[n]["link"].get("apply_ms", 0.0)
+                      for n in numbers}}
+
+
+def classify_spikes(spikes: list[dict], link: dict) -> None:
+    """A late packet never makes a frame longer (the console draws the pose it has: the player sees a hold, counted
+    in link["holds"]). A long frame is local work, the link's own processing, or both: link-cost when the frame's
+    service + apply time is at least 2 ms over its median. late_streams names streams that were late at that frame."""
+    medians = {s: (link["interval_ms"][s] or {}).get("p50") for s in STREAMS}
+    cost_median = (link["cost_ms"] or {}).get("p50", 0.0)
+    for spike in spikes:
+        late = [s for s in STREAMS if medians[s] and link["_age"][s].get(spike["frame"], 0.0) > 2 * medians[s]]
+        cost = link["_cost"].get(spike["frame"], 0.0)
+        link_cost = cost - cost_median >= 2.0
+        local = any(ms >= 2.0 for ms, _name in spike["grew"])
+        spike["late_streams"] = late
+        spike["link_cost_ms"] = round(cost, 2)
+        spike["cause"] = ("both" if link_cost and local else "link-cost" if link_cost else
+                          "local" if local else "unclear")
 
 
 def main() -> int:
@@ -137,6 +213,9 @@ def main() -> int:
     args = parser.parse_args()
     report = summarise(load(args.session), args.skip_frames)
     if args.json:
+        if report.get("link"):
+            report["link"].pop("_age", None)
+            report["link"].pop("_cost", None)
         print(json.dumps(report, indent=1))
         return 0
     print(f"frames {report['frames']} (first {args.skip_frames} skipped)  mean FPS {report['fps_mean']}  "
@@ -145,12 +224,31 @@ def main() -> int:
     for row in report["phases"]:
         print(f"{row['phase']:<12}{row['n']:>7}{row['median_ms']:>9.2f}{row['p95_ms']:>9.2f}"
               f"{row['p99_ms']:>9.2f}{row['max_ms']:>9.2f}")
+    link = report.get("link")
+    if link:
+        print(f"\nlink: {link['frames']} frames, {link['seconds']} s, {link['rx_kbit_s']} kbit/s received")
+        for stream, d in link["interval_ms"].items():
+            if d:
+                print(f"  {stream:<14} interval ms p50 {d['p50']} p95 {d['p95']} p99 {d['p99']} max {d['max']} (n {d['n']})")
+        if link["cost_ms"]:
+            c = link["cost_ms"]
+            print(f"  link cost ms/frame p50 {c['p50']} p95 {c['p95']} p99 {c['p99']} max {c['max']}")
+        if link["correction_mm"]:
+            c = link["correction_mm"]
+            print(f"  correction mm p50 {c['p50']} p95 {c['p95']} p99 {c['p99']} max {c['max']}")
+        print(f"  totals {link['totals']}  row-write max mm {link['row_write_mm_max']}")
+        print(f"  holds (stream later than 2x its median interval) {link['holds']}")
+        causes = {}
+        for spike in report["spikes"]:
+            causes[spike.get("cause")] = causes.get(spike.get("cause"), 0) + 1
+        print(f"  spike causes {causes}")
     worst = sorted(report["spikes"], key=lambda s: -s["period_ms"])[:args.spikes]
     print(f"\nspikes over 36 ms: {len(report['spikes'])} (worst {len(worst)} shown)")
     for spike in worst:
         grew = ", ".join(f"{name} +{ms}" for ms, name in spike["grew"]) or "no phase above its median"
         coarse = spike["coarse"][0][1] if spike["coarse"] else "?"
-        print(f"  frame {spike['frame']:>6} {spike['period_ms']:6.1f} ms  [{coarse}] {grew}  "
+        cause = f" {spike['cause']}{spike['late_streams']}" if "cause" in spike else ""
+        print(f"  frame {spike['frame']:>6} {spike['period_ms']:6.1f} ms  [{coarse}]{cause} {grew}  "
               f"ctx={spike['context']} counts={spike['counts']}")
     return 0
 

@@ -133,3 +133,38 @@ def test_report_attributes_a_spike_to_the_phase_that_grew(tmp_path):
     [spike] = result["spikes"]
     assert spike["frame"] == 150 and spike["coarse"][0][1] == "outside"
     assert spike["grew"][0][1] == "sim" and spike["context"]["firing"] is True
+
+
+def test_link_record_decodes_and_report_classifies_spikes(tmp_path):
+    import ps2_telemetry_report as report
+    payload = [0] * len(rx.LINK_FIELDS)
+    payload[rx.LINK_FIELDS.index("frame")] = 9
+    payload[rx.LINK_FIELDS.index("service_cycles")] = int(0.5 * rx.CYCLES_PER_MS)
+    payload[rx.LINK_FIELDS.index("player_tables")] = 1
+    decoded = rx.record_object(7, tuple(payload))
+    assert decoded["frame"] == 9 and decoded["service_ms"] == 0.5 and decoded["player_tables"] == 1
+
+    lines = []
+    for n in range(1, 401):
+        stall = 300 <= n < 312                     # no player table for 12 frames: a hold, frames stay 33 ms
+        cost_spike, local_spike = n == 311, n == 200
+        period = 60.0 if (cost_spike or local_spike) else 33.3
+        lines.append({"type": "frame", "frame": n, "period_ms": period, "work_ms": 19.0 + (27.0 if cost_spike else 0.0),
+                      "present_ms": 4.0})
+        lines.append({"type": "probe", "frame": n, "probe": {"frame": n, "build_ms": 15.0, "publication_ms": 1.0,
+                                                           "view_object_hook_ms": 30.0 if local_spike else 9.0}})
+        lines.append({"type": "link", "frame": n, "player_tables": 0 if stall or n % 3 else 1,
+                      "self_packets": 1 if n % 3 == 0 else 0, "world_tables": 1 if n % 9 == 0 else 0,
+                      "corrections": 1 if n % 3 == 0 else 0, "correction_mm_sum": 40 if n % 3 == 0 else 0,
+                      "service_ms": 0.2, "apply_ms": 27.0 if cost_spike else 0.1, "rx_bytes": 300})
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines))
+    result = report.summarise(report.load(path), skip=60)
+    link = result["link"]
+    assert link["interval_ms"]["player_tables"]["p50"] == 99.9
+    assert link["interval_ms"]["player_tables"]["max"] > 400
+    assert link["correction_mm"]["p50"] == 40
+    by_frame = {s["frame"]: s for s in result["spikes"]}
+    assert by_frame[200]["cause"] == "local"
+    assert by_frame[311]["cause"] == "link-cost" and "player_tables" in by_frame[311]["late_streams"]
+    assert link["holds"]["player_tables"] == 1
