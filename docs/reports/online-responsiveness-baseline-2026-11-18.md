@@ -62,3 +62,14 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
 - **Step 1 passes:** median under 20 mm and 0 snaps.
 - **The row write was hiding real disagreement.** The player-table row now differs from the local unit by up to 356 mm, which shows how far the companion's view-time pose lags the console's.
 - **Step 2 does no harm on loopback.** Whether it helps has to be judged on a real network.
+
+## Link cost (step 3 gate: under 1.0 ms p99 per frame)
+
+| Run | Change | Link cost p95 / p99 | Online tick p99 |
+|---|---|---|---|
+| step2-1 | none | 1.8 / 2.1 ms | 1.77 ms |
+| cost-fix-1 | remote sounds 4 a tick, same sound within 2 m once; cached damage tags | **0.8 / 1.1 ms** | **0.53 ms** |
+
+- **Where the cost was:** the per-part probe (`online-cost` in the log) showed that starting remote sounds cost about 150 µs each. While the console fired, the host sent its rounds' impacts back at up to 12 a tick. The console already plays those impacts itself, so they are double-played, which is step 4's problem.
+- **What remains:** about 0.7 ms of the console's lwIP for each TCP segment received. With `TCP_NODELAY`, the companion wrote each packet as its own segment. Patch 0021 now writes a frame's packets once; its run (`onewrite-1`) was stopped before a result and still has to be measured.
+- **Step 3 consequence:** at about 0.7 ms per segment, sending every tick costs that on every frame. A higher rate needs one write per send, and probably every second tick.
