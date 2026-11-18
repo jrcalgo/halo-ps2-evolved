@@ -1,0 +1,38 @@
+From bd800342096566d68cbed1b39e50b09cec1e6ec2 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 17:19:14 -0500
+Subject: [PATCH] Network test: HALO_NETWORK_TEST_SPLIT adds a split screen
+ player on the host
+
+A still target whose damage the server applies itself, for the PS2 link's hit test.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_test.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index f332e2cf..1bc871ab 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -1689,6 +1689,17 @@ void network_test_update(
+ 				network_test_set_name();
+ 				network_test.player_added = network_game_client_add_player(global_network_game_client_get(), 0);
+ 			}
++			/* port: HALO_NETWORK_TEST_SPLIT (a test) adds controller 2's player too, a split screen player on the host
++			that stands still: a target whose damage the server itself applies */
++			{
++				static boolean split_added;
++				if (!split_added && network_test.player_added && network_test.setup_seconds >= 3.0f &&
++					getenv("HALO_NETWORK_TEST_SPLIT"))
++				{
++					split_added = network_game_client_add_player(global_network_game_client_get(), 1);
++					platform_log("network test: split screen player for controller 2 %s", split_added ? "added" : "refused");
++				}
++			}
+ 			if (network_test.setup_seconds >= network_test.start_delay)
+ 			{
+ 				network_test.started = TRUE;
+-- 
+2.43.0
+

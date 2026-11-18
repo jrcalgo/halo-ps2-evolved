@@ -183,6 +183,9 @@ def main() -> int:
                              "saved link server address; it must point at this PC's port --link-port)")
     parser.add_argument("--link-port", type=int, default=LINK_PORT)
     parser.add_argument("--phases", choices=("default", "aim"), default="default")
+    parser.add_argument("--no-bot", action="store_true",
+                        help="no scripted bot client (a hit test's target is then the host's split screen player, "
+                             "--host-env HALO_NETWORK_TEST_SPLIT=1)")
     parser.add_argument("--companion-env", action="append", default=[], metavar="KEY=VALUE",
                         help="extra environment for the console's companion (test switches)")
     parser.add_argument("--host-env", action="append", default=[], metavar="KEY=VALUE",
@@ -219,12 +222,13 @@ def main() -> int:
         if not invite:
             sys.exit("the host gave no invite (host.log)")
         invite = re.search(r"halo://join/[0-9a-f]+", invite).group(0)
-        procs.append(subprocess.Popen(
-            [str(args.companion.resolve()), invite], cwd=run / "client", stdout=(run / "client.log").open("w"),
-            stderr=subprocess.STDOUT,
-            env={**base, **quiet, "HOME": str(run / "client"), "XDG_RUNTIME_DIR": str(run / "client"),
-                 "HALO_CONFIG_FILE": str(run / "client/config.toml"), "HALO_NETWORK_TEST": "join",
-                 "HALO_NETWORK_TEST_NAME": "Bot", "HALO_TEST_INPUT": "bot:7"}))
+        if not args.no_bot:
+            procs.append(subprocess.Popen(
+                [str(args.companion.resolve()), invite], cwd=run / "client", stdout=(run / "client.log").open("w"),
+                stderr=subprocess.STDOUT,
+                env={**base, **quiet, "HOME": str(run / "client"), "XDG_RUNTIME_DIR": str(run / "client"),
+                     "HALO_CONFIG_FILE": str(run / "client/config.toml"), "HALO_NETWORK_TEST": "join",
+                     "HALO_NETWORK_TEST_NAME": "Bot", "HALO_TEST_INPUT": "bot:7"}))
         time.sleep(8)
         # DIRECT_ONLY: the console is offered this run's private game alone. Without it the browser lists public
         # internet servers first and the menu keys join one of them (seen 2026-11-18: a public Wizard server).

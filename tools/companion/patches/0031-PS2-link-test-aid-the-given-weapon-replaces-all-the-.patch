@@ -1,0 +1,40 @@
+From d0febc9817c055a8d40c6d58044c01d0bc04d678 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 17:51:13 -0500
+Subject: [PATCH] PS2 link test aid: the given weapon replaces all the unit's
+ weapons, the one in hand too
+
+Given as a second weapon it was never readied: the spawn's empty plasma pistol stayed in
+hand (unit_delete_all_weapons keeps the weapon in hand).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index c60bd9fb..f6545df0 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -894,7 +894,17 @@ static void test_give_weapon(struct player_datum *player)
+ 		given_unit = player->unit_index;
+ 		{
+ 			long given = weapons.index;
+-			int ok = unit_add_weapon_to_inventory(player->unit_index, given, TRUE) ? 1 : 0, readied = 0;
++			int ok, readied = 0;
++			/* the only weapon: a unit given a second one did not ready it (an empty plasma pistol stayed in hand) */
++			/* (unit_delete_all_weapons keeps the one in hand) */
++			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; ++slot)
++				if (unit->unit.weapon_object_indices[slot] != NONE) {
++					object_delete(unit->unit.weapon_object_indices[slot]);
++					unit->unit.weapon_object_indices[slot] = NONE;
++				}
++			unit->unit.current_weapon_index = NONE;
++			unit->unit.desired_weapon_index = NONE;
++			ok = unit_add_weapon_to_inventory(player->unit_index, given, TRUE) ? 1 : 0;
+ 			/* in hand, not only carried: the hit test fires it */
+ 			for (slot = 0; ok && slot < MAXIMUM_WEAPONS_PER_UNIT; ++slot)
+ 				if (unit->unit.weapon_object_indices[slot] == given) {
+-- 
+2.43.0
+

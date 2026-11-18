@@ -1,0 +1,61 @@
+From e45242aef73e05ef94699a99cd29aeb82cedb36c Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 16:48:08 -0500
+Subject: [PATCH] PS2 link test aid: the given weapon is readied and kept in
+ hand
+
+The console cannot make a weapon it is given yet, so its controls keep asking for its
+old slot; while a test weapon is given, the companion keeps the given slot.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 79e2dddd..b72c282c 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -846,6 +846,8 @@ static void test_spawn_projectile(struct player_datum *player)
+  * hold, through the engine's own inventory, so the loadout the console is sent gains one the console has to make. */
+ /* HALO_PS2_LINK_TEST_GIVE_WEAPON=<part of a tag name> picks which (a sniper rifle for a hit test), given again to each
+  * new unit after a respawn. */
++static short s_test_given_slot = -1; /* the given weapon's slot: kept in hand whatever slot the console asks for */
++
+ static void test_give_weapon(struct player_datum *player)
+ {
+ 	static long given_unit = NONE;
+@@ -876,8 +878,19 @@ static void test_give_weapon(struct player_datum *player)
+ 		if (held) continue;
+ 		if (want && !strstr(tag_get_name(weapon->definition_index), want)) continue;
+ 		given_unit = player->unit_index;
+-		platform_log("ps2 link test: console player takes %s: %s", tag_get_name(weapon->definition_index),
+-			unit_add_weapon_to_inventory(player->unit_index, weapons.index, TRUE) ? "ok" : "refused");
++		{
++			long given = weapons.index;
++			int ok = unit_add_weapon_to_inventory(player->unit_index, given, TRUE) ? 1 : 0, readied = 0;
++			/* in hand, not only carried: the hit test fires it */
++			for (slot = 0; ok && slot < MAXIMUM_WEAPONS_PER_UNIT; ++slot)
++				if (unit->unit.weapon_object_indices[slot] == given) {
++					unit->unit.desired_weapon_index = (short)slot;
++					s_test_given_slot = (short)slot;
++					readied = 1;
++				}
++			platform_log("ps2 link test: console player takes %s: %s%s", tag_get_name(weapon->definition_index),
++				ok ? "ok" : "refused", readied ? ", readied" : "");
++		}
+ 		return;
+ 	}
+ }
+@@ -1396,6 +1409,8 @@ void ps2_link_host_after_control(void)
+ 	control->throttle.j = rd_f32(s_control + 21);
+ 	control->primary_trigger = rd_f32(s_control + 25);
+ 	control->desired_weapon_index = (short)(signed char)s_control[29];
++	/* a test: the console cannot make a weapon it is given yet, so it keeps asking for its old slot */
++	if (s_test_given_slot >= 0) control->desired_weapon_index = s_test_given_slot;
+ 	control->desired_grenade_index = (short)(signed char)s_control[30];
+ 	if (getenv("HALO_PS2_LINK_LOG_CONTROL")) {
+ 		static unsigned long s_logged_flags = 0xffffffffUL;
+-- 
+2.43.0
+

@@ -1,0 +1,54 @@
+From e88fdeb7422a6c35842a2b6fdc3f78cf2aeeb6f6 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 17:35:14 -0500
+Subject: [PATCH] PS2 link test aid: log the given weapon's state every 2 s (in
+ hand, rounds, trigger)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index b72c282c..c60bd9fb 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -846,6 +846,7 @@ static void test_spawn_projectile(struct player_datum *player)
+  * hold, through the engine's own inventory, so the loadout the console is sent gains one the console has to make. */
+ /* HALO_PS2_LINK_TEST_GIVE_WEAPON=<part of a tag name> picks which (a sniper rifle for a hit test), given again to each
+  * new unit after a respawn. */
++static float s_last_trigger;
+ static short s_test_given_slot = -1; /* the given weapon's slot: kept in hand whatever slot the console asks for */
+ 
+ static void test_give_weapon(struct player_datum *player)
+@@ -856,6 +857,19 @@ static void test_give_weapon(struct player_datum *player)
+ 	int done = player->unit_index != NONE && player->unit_index == given_unit;
+ 	struct object_iterator weapons;
+ 	struct unit_datum *unit;
++	static long state_logged;
++	if (done && game_time_get() - state_logged >= 60 && (unit = unit_try_and_get(player->unit_index)) != NULL) {
++		state_logged = game_time_get();
++		/* the given weapon's state every 2 s: in hand, rounds, the trigger */
++		short in_hand = unit->unit.current_weapon_index;
++		long held = in_hand >= 0 && in_hand < MAXIMUM_WEAPONS_PER_UNIT ? unit->unit.weapon_object_indices[in_hand] : NONE;
++		struct weapon_datum *weapon = held == NONE ? NULL : weapon_try_and_get(held);
++		platform_log("ps2 link test: in hand slot %d (given %d, desired %d) %s rounds %d/%d trigger %.2f",
++			(int)in_hand, (int)s_test_given_slot, (int)unit->unit.desired_weapon_index,
++			weapon ? tag_get_name(object_get(held)->definition_index) : "none",
++			weapon ? (int)weapon->weapon.magazines[0].rounds_loaded : -1,
++			weapon ? (int)weapon->weapon.magazines[0].rounds_total : -1, (double)s_last_trigger);
++	}
+ 	if (done || !at || player->unit_index == NONE || game_time_get() < (long)(atof(at) * 30.0)) return;
+ 	unit = unit_try_and_get(player->unit_index);
+ 	if (!unit) return;
+@@ -1408,6 +1422,7 @@ void ps2_link_host_after_control(void)
+ 	control->throttle.i = rd_f32(s_control + 17);
+ 	control->throttle.j = rd_f32(s_control + 21);
+ 	control->primary_trigger = rd_f32(s_control + 25);
++	s_last_trigger = control->primary_trigger;
+ 	control->desired_weapon_index = (short)(signed char)s_control[29];
+ 	/* a test: the console cannot make a weapon it is given yet, so it keeps asking for its old slot */
+ 	if (s_test_given_slot >= 0) control->desired_weapon_index = s_test_given_slot;
+-- 
+2.43.0
+

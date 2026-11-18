@@ -1,0 +1,92 @@
+From 130f7340919bd797fbe3950c6fe6df88833972c0 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 18:03:28 -0500
+Subject: [PATCH] Network test: HALO_NETWORK_TEST_GIVE_WEAPON, the host
+ replaces other machines' players' weapons
+
+The host owns inventories: a client giving its own player a weapon is undone by the host's
+state (seen: the PS2 companion's given sniper rifle became the spawn's plasma pistol again).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_test.c | 57 ++++++++++++++++++++++++++++++++++
+ 1 file changed, 57 insertions(+)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index 1bc871ab..878c9d32 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -1027,6 +1027,61 @@ static void network_test_run_cues(
+ /* both machines stand the last player on the first weapon lying about that
+ it does not carry (the same object on both: a client's own player is where
+ it has it, within a tolerance) */
++/* port: HALO_NETWORK_TEST_GIVE_WEAPON=<part of a tag name> (a test, host): every second, each other machine's player
++whose weapon in hand is not that one has its weapons replaced by a copy of the first lying about. The host owns
++inventories: a client giving its own player a weapon is undone by the host's state. */
++static void network_test_give_remote_weapon(
++	void)
++{
++	struct data_iterator iterator;
++	struct player_datum *player;
++	char const *want = getenv("HALO_NETWORK_TEST_GIVE_WEAPON");
++
++	if (!want || !*want)
++		return;
++	data_iterator_new(&iterator, player_data);
++	while ((player = (struct player_datum *)data_iterator_next(&iterator)) != NULL)
++	{
++		struct unit_datum *unit;
++		struct object_iterator weapons;
++		short slot, in_hand;
++		long held;
++
++		if (player->local_player_index != NONE || player->unit_index == NONE)
++			continue;
++		unit = unit_get(player->unit_index);
++		in_hand = unit->unit.current_weapon_index;
++		held = in_hand >= 0 && in_hand < MAXIMUM_WEAPONS_PER_UNIT ? unit->unit.weapon_object_indices[in_hand] : NONE;
++		if (held != NONE && strstr(tag_get_name(object_get(held)->definition_index), want))
++			continue;
++		object_iterator_new(&weapons, _object_mask_weapon, 0);
++		while (object_iterator_next(&weapons))
++		{
++			struct object_datum *weapon = object_get(weapons.index);
++			struct object_placement_data data;
++			long copy;
++
++			if (weapon->object.parent_object_index != NONE || !strstr(tag_get_name(weapon->definition_index), want))
++				continue;
++			for (slot = 0; slot < MAXIMUM_WEAPONS_PER_UNIT; slot++)
++				if (unit->unit.weapon_object_indices[slot] != NONE)
++				{
++					object_delete(unit->unit.weapon_object_indices[slot]);
++					unit->unit.weapon_object_indices[slot] = NONE;
++				}
++			unit->unit.current_weapon_index = NONE;
++			unit->unit.desired_weapon_index = NONE;
++			object_placement_data_new(&data, weapon->definition_index, NONE);
++			data.position = unit->object.position;
++			copy = object_new(&data);
++			platform_log("network test: player %ld given %s: %s", (long)iterator.absolute_index,
++				tag_get_name(weapon->definition_index),
++				copy != NONE && unit_add_weapon_to_inventory(player->unit_index, copy, TRUE) ? "ok" : "refused");
++			break;
++		}
++	}
++}
++
+ static void network_test_pickup(
+ 	void)
+ {
+@@ -1204,6 +1259,8 @@ void network_test_update(
+ 
+ 			network_test_gather(network_test.vehicle_time > 0.0f && game_time_get() >= vehicle_time - 2 * TICKS_PER_SECOND);
+ 		}
++		if (network_test.mode == _network_test_host)
++			network_test_give_remote_weapon();
+ 		if (network_test.pickup_time > 0.0f)
+ 		{
+ 			long pickup_time = (long)(network_test.pickup_time * TICKS_PER_SECOND);
+-- 
+2.43.0
+
