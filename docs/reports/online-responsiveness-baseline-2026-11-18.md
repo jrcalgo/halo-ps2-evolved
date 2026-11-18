@@ -126,3 +126,29 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
   - In split5, the host's own player, placed 24 wu along −x, died every 14 s, probably inside terrain.
   - The look-back matters only for a moving target, and this target stood still.
 - **A further limit:** the companion is only a client, and the host undoes inventory changes it makes. That is why the weapon is given on the host.
+
+## Step 6 conclusion (closed without a before/after hit rate)
+
+**Patch 0025 does not decide hits.**
+- What it widens is the host's double check: how far back the host looks to validate a hit the companion reports.
+- The companion decides a hit against its own current view of the target, not the place the console drew it, about 133 ms in the past.
+- So 0025 can turn a refused hit into an accepted one, but it cannot make a shot at the drawn target land.
+
+**No refusal was ever seen.** Every run, with and without the look-back, logged 0 refused hits: 3 accepted from the console's shots on the server's split-screen target. The failure 0025 guards against has not appeared on one PC, so a before/after rate would be 0 against 0.
+
+**Status:** 0025 is harmless but unproven. It needs a real network, where latency is higher, to show any effect.
+
+**Unaddressed: the need to lead a strafing player.** Remotes are drawn 133 ms behind. A shot aimed at the drawn place is judged against the companion's present view, so a fast strafer can be missed by up to about 0.3 wu.
+
+**Closing that gap is a design decision, not a measurement:** the companion would have to judge the console's shots against the target's place at the console's view tick, rewinding its own collision.
+
+**Test aids kept for later use:**
+- **Host:**
+  - `HALO_NETWORK_TEST_SPLIT` (a split-screen target);
+  - `HALO_NETWORK_TEST_GIVE_WEAPON` (a client's inventory changes are undone by the host, so weapons are given on the host);
+  - `HALO_NETWORK_TEST_TARGET`, `HALO_NETWORK_TEST_TARGET_STRAFE`.
+- **Scenario:** `--phases aim --no-bot`.
+
+**Known flaws of the rig:**
+- the host's own placed player falls out of the map;
+- the console still draws its old weapon, because it cannot make a host-given one.

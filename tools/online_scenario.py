@@ -50,7 +50,7 @@ PHASES = (
 # --phases aim: L2 (key 1) held with fire. Telemetry builds aim the console's control at the nearest remote player where
 # the console draws it (hcu_online_runtime.c), so hits measure aiming at what the screen shows.
 AIM_PHASES = (
-    ("aim-fire", ["1+q:1.5", "wait0.6"] * 80),
+    ("aim-fire", ["1>q:1.5", "wait0.6"] * 80),
 )
 
 
@@ -71,11 +71,16 @@ class Keys:
         if ":" in token:
             token, h = token.split(":")
             hold = float(h)
-        # "1+q" holds both keys together
+        # "1+q" holds both keys together; "1>q" presses 1 first and q 0.3 s later (the test aim is on before the
+        # trigger: a semi-automatic weapon fires its one round when the trigger goes down)
+        lead = ">" in token
         codes = [self.d.keysym_to_keycode(self.XK.string_to_keysym(part if len(part) > 1 else part.lower()))
-                 for part in token.split("+")]
+                 for part in re.split(r"[+>]", token)]
         log.write(json.dumps({"t": time.time(), "key": token, "hold": hold}) + "\n")
-        for code in codes:
+        for i, code in enumerate(codes):
+            if lead and i:
+                self.d.sync()
+                time.sleep(0.3)
             self.xtest.fake_input(self.d, self.X.KeyPress, code)
         self.d.sync()
         time.sleep(hold)

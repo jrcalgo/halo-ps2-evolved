@@ -1,0 +1,88 @@
+From 122722507a1a7a0aaaa15f4d32eefe2b44ec8b65 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 18:31:05 -0500
+Subject: [PATCH] Network test: the host's player behind the target (it died in
+ the terrain); HALO_NETWORK_TEST_TARGET_STRAFE
+
+The split screen target slides 1.5 units to each side every 4 seconds: a moving target for
+the look-back of hit reports.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_test.c | 42 ++++++++++++++++++++++++++++++----
+ 1 file changed, 38 insertions(+), 4 deletions(-)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index e9ee69da..572a985d 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -1084,8 +1084,33 @@ static void network_test_give_remote_weapon(
+ 
+ /* port: HALO_NETWORK_TEST_TARGET=<world units> (a test, host): every second, a target for another machine's player at a
+ fixed distance: this machine's second player (split screen, HALO_NETWORK_TEST_SPLIT) that far along +x of it, this
+-machine's first player twice as far along -x, each moved only when not already within a unit of its place. Hit tests
+-then compare runs with the same shot, whatever the spawns were. */
++machine's first player twice as far along +x (behind it: along -x it died in the terrain every 14 s), each moved only
++when more than 3 units from its place. Hit tests then compare runs with the same shot, whatever the spawns were.
++With HALO_NETWORK_TEST_TARGET_STRAFE the second player then slides 1.5 units to each side along y every 4 seconds
++(network_test_strafe_target, every tick): a moving target, for the look-back of hit reports. */
++static real_point3d target_base;
++static long target_base_time = NONE; /* the tick its base is taken (a second after placing: it has landed) */
++static long target_unit = NONE;
++
++static void network_test_strafe_target(
++	void)
++{
++	real_point3d place;
++	real phase;
++
++	if (!getenv("HALO_NETWORK_TEST_TARGET_STRAFE") || target_unit == NONE || target_base_time == NONE ||
++		!object_try_and_get_and_verify_type(target_unit, _object_mask_unit))
++		return;
++	if (game_time_get() == target_base_time)
++		target_base = object_get(target_unit)->object.position;
++	if (game_time_get() <= target_base_time)
++		return;
++	phase = (real)(game_time_get() - target_base_time) / (4.0f * TICKS_PER_SECOND) * 2.0f * 3.14159265f;
++	place = target_base;
++	place.y += 1.5f * sinf(phase);
++	object_set_position(target_unit, &place, NULL, NULL);
++}
++
+ static void network_test_place_targets(
+ 	void)
+ {
+@@ -1112,12 +1137,19 @@ static void network_test_place_targets(
+ 
+ 		if (player->local_player_index == NONE || player->unit_index == NONE)
+ 			continue;
+-		place.x += player->local_player_index == 1 ? distance : -2.0f * distance;
++		place.x += player->local_player_index == 1 ? distance : 2.0f * distance;
+ 		now = &object_get(player->unit_index)->object.position;
+ 		dx = now->x - place.x;
+ 		dy = now->y - place.y;
+-		if (dx * dx + dy * dy <= 1.0f)
++		if (player->local_player_index == 1 && target_unit != player->unit_index)
++		{
++			target_unit = player->unit_index; /* a new unit (respawned): placed again */
++			dx = dy = 100.0f;
++		}
++		if (dx * dx + dy * dy <= 9.0f)
+ 			continue;
++		if (player->local_player_index == 1)
++			target_base_time = game_time_get() + TICKS_PER_SECOND;
+ 		place.z += 0.5f;
+ 		object_set_position(player->unit_index, &place, NULL, NULL);
+ 		platform_log("network test: target %ld placed at (%.1f %.1f %.1f)", (long)iterator.absolute_index,
+@@ -1283,6 +1315,8 @@ void network_test_update(
+ 	}
+ 	if (game_in_progress() && !main_menu_loaded)
+ 		network_test_run_cues();
++	if (game_in_progress() && !main_menu_loaded && network_test.mode == _network_test_host)
++		network_test_strafe_target();
+ 	if (game_in_progress() && !main_menu_loaded && game_time_get() - network_test.logged_time >= TICKS_PER_SECOND)
+ 	{
+ 		network_test.logged_time = game_time_get();
+-- 
+2.43.0
+

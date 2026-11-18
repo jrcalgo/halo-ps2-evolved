@@ -1,0 +1,43 @@
+From 08b881e46132c09226e9ab19bfd0436c9462a92b Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 18:39:58 -0500
+Subject: [PATCH] Network test: an empty given weapon is given again (a hit
+ test fires more rounds than a rifle carries)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_test.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/port/linux/game/network_test.c b/port/linux/game/network_test.c
+index 572a985d..317e2d97 100644
+--- a/port/linux/game/network_test.c
++++ b/port/linux/game/network_test.c
+@@ -1052,8 +1052,13 @@ static void network_test_give_remote_weapon(
+ 		unit = unit_get(player->unit_index);
+ 		in_hand = unit->unit.current_weapon_index;
+ 		held = in_hand >= 0 && in_hand < MAXIMUM_WEAPONS_PER_UNIT ? unit->unit.weapon_object_indices[in_hand] : NONE;
++		/* (a given one that is empty is given again: a hit test fires more rounds than a rifle carries) */
+ 		if (held != NONE && strstr(tag_get_name(object_get(held)->definition_index), want))
+-			continue;
++		{
++			struct weapon_datum *weapon = weapon_try_and_get(held);
++			if (!weapon || weapon->weapon.magazines[0].rounds_loaded > 0 || weapon->weapon.magazines[0].rounds_total > 0)
++				continue;
++		}
+ 		object_iterator_new(&weapons, _object_mask_weapon, 0);
+ 		while (object_iterator_next(&weapons))
+ 		{
+@@ -1084,7 +1089,8 @@ static void network_test_give_remote_weapon(
+ 
+ /* port: HALO_NETWORK_TEST_TARGET=<world units> (a test, host): every second, a target for another machine's player at a
+ fixed distance: this machine's second player (split screen, HALO_NETWORK_TEST_SPLIT) that far along +x of it, this
+-machine's first player twice as far along +x (behind it: along -x it died in the terrain every 14 s), each moved only
++machine's first player twice as far along +x (behind it; it may still fall out of the map there, as it did along -x:
++harmless, the nearer target is the one aimed at), each moved only
+ when more than 3 units from its place. Hit tests then compare runs with the same shot, whatever the spawns were.
+ With HALO_NETWORK_TEST_TARGET_STRAFE the second player then slides 1.5 units to each side along y every 4 seconds
+ (network_test_strafe_target, every tick): a moving target, for the look-back of hit reports. */
+-- 
+2.43.0
+

@@ -20,7 +20,9 @@ Made 2026-11-18, cheapest first, each measured on its own (numbers in `docs/repo
   - Snapshot arrivals at the console's network adapter: p99 101 ms against a 100 ms period. Before `TCP_NODELAY`, every third send arrived 300 ms late.
   - All 28 of 28 scripted jumps reached the companion.
   - The console's own projectiles are no longer sent back.
-  - Hits from the console's shots land on a split-screen player on the server: 3 accepted, 0 refused. A before/after hit rate on a moving target is still to do.
+  - Hits from the console's shots land on a split-screen player on the server: 3 accepted, 0 refused.
+  - Step 6's look-back (patch 0025) widens only the host's check. No hit was ever refused, so its effect is unproven.
+  - Leading a strafer because remotes are drawn 133 ms behind is not addressed. It would need the companion to judge the console's shots at the console's view tick.
 8. **Not done: the datagram pose stream.** Its condition, head-of-line stalls, was not seen on loopback. It needs a real-network run before it is ruled out.
 
 
