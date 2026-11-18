@@ -75,6 +75,15 @@ WORLD_HCU_BOOT_DIAG ?= 0
 # Live UDP telemetry is an OPL diagnostic-ISO ELF only. The release packer
 # rejects the marker, and the default leaves this object out of the link.
 WORLD_HCU_OPL_DIAG_TELEMETRY ?= 0
+# Binary UDP telemetry over the guest's own network stack (src/stream/hcu_telemetry.c). Never in a
+# release ELF: the packers reject its marker. An empty PS2 IP keeps DHCP (PCSX2 Sockets); a PS2 on a
+# direct cable to the PC has no DHCP server and uses the static address.
+WORLD_HCU_TELEMETRY ?= 0
+WORLD_HCU_TELEMETRY_PS2_IP ?= 192.168.1.10
+WORLD_HCU_TELEMETRY_NETMASK ?= 255.255.255.0
+WORLD_HCU_TELEMETRY_GATEWAY ?= 192.168.1.2
+WORLD_HCU_TELEMETRY_HOST ?= 192.168.1.2
+WORLD_HCU_TELEMETRY_PORT ?= 18195
 ifeq ($(WORLD_HCU_BOOT_DIAG),1)
 EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_boot_diag.o $(WORLD_OUTPUT)/stream/hcu_boot_entry.o $(WORLD_OUTPUT)/stream/hcu_boot_screen.o
 EE_LDFLAGS += -Wl,-e,hcu_boot_entry -Wl,--wrap,_libcglue_init -Wl,--wrap,SetupHeap -Wl,--wrap,_InitSys -Wl,--wrap,_libcglue_args_parse -Wl,--wrap,InitAlarm -Wl,--wrap,_ps2sdk_init_timer -Wl,--wrap,InitThread -Wl,--wrap,InitExecPS2 -Wl,--wrap,InitTLBFunctions
@@ -132,6 +141,9 @@ EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_main.o \
 	$(WORLD_OUTPUT)/stream/hcu_online_runtime.o
 ifeq ($(WORLD_HCU_OPL_DIAG_TELEMETRY),1)
 EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_opl_diag_telemetry.o
+endif
+ifeq ($(WORLD_HCU_TELEMETRY),1)
+EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_telemetry.o $(WORLD_OUTPUT)/stream/hcu_telemetry_wire.o
 endif
 EE_OBJS += $(WORLD_OUTPUT)/render/hud_effect.o
 WORLD_FILEXIO := 1
@@ -341,6 +353,14 @@ $(WORLD_OUTPUT)/stream/hcu_loading_screen.o: src/stream/hcu_loading_screen.c src
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
 $(WORLD_OUTPUT)/stream/hcu_opl_diag_telemetry.o: src/stream/hcu_opl_diag_telemetry.c src/stream/hcu_opl_diag_telemetry.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_telemetry.o: src/stream/hcu_telemetry.c src/stream/hcu_telemetry.h src/stream/hcu_telemetry_wire.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_telemetry_wire.o: src/stream/hcu_telemetry_wire.c src/stream/hcu_telemetry_wire.h
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
@@ -610,6 +630,15 @@ EE_CFLAGS += -DHALO_PS2_BOOT_DIAG=1
 endif
 ifeq ($(WORLD_HCU_OPL_DIAG_TELEMETRY),1)
 EE_CFLAGS += -DHALO_PS2_OPL_DIAG_TELEMETRY=1
+endif
+ifeq ($(WORLD_HCU_TELEMETRY),1)
+EE_CFLAGS += -DHALO_PS2_TELEMETRY=1 '-DHCU_TELEMETRY_HOST="$(WORLD_HCU_TELEMETRY_HOST)"' \
+	-DHCU_TELEMETRY_PORT=$(WORLD_HCU_TELEMETRY_PORT)
+ifneq ($(strip $(WORLD_HCU_TELEMETRY_PS2_IP)),)
+EE_CFLAGS += '-DHCU_NET_STATIC_IP="$(WORLD_HCU_TELEMETRY_PS2_IP)"' \
+	'-DHCU_NET_STATIC_NETMASK="$(WORLD_HCU_TELEMETRY_NETMASK)"' \
+	'-DHCU_NET_STATIC_GATEWAY="$(WORLD_HCU_TELEMETRY_GATEWAY)"'
+endif
 endif
 # C3 umbrella (opt-in): the parent and the CE port compile the same frame-snapshot path.
 # C3 telemetry is separate and off by default; set HCU_C3_TELEMETRY=1 for qualification logs.

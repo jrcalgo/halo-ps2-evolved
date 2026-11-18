@@ -237,6 +237,12 @@ def main() -> None:
                         help="build a distinct staged GS/exception diagnostic using the production CRT")
     parser.add_argument("--opl-diagnostic-telemetry", action="store_true",
                         help="once-a-second live telemetry line; OPL diagnostic ISO ELFs only")
+    parser.add_argument("--telemetry", action="store_true",
+                        help="binary UDP telemetry over the guest's own network stack (never a release ELF)")
+    parser.add_argument("--telemetry-ps2-ip", default="192.168.1.10",
+                        help="static PS2 address for a direct cable; empty keeps DHCP (PCSX2 Sockets)")
+    parser.add_argument("--telemetry-host", default="192.168.1.2", help="receiver address")
+    parser.add_argument("--telemetry-port", type=int, default=18195, help="receiver UDP port")
     parser.add_argument("--m2-ui-lifecycle-test", action="store_true",
                         help="build a distinct opt-in CE UI lifecycle guest ELF")
     parser.add_argument("--step8-mp-capacity-diagnostic", action="store_true",
@@ -321,6 +327,8 @@ def main() -> None:
         profile_suffix += "-boot-diag"
     if args.opl_diagnostic_telemetry:
         profile_suffix += "-opl-diag-telemetry"
+    if args.telemetry:
+        profile_suffix += "-telemetry"
     if args.tag_cache_bytes != 2097152:
         profile_suffix += f"-tagcache-{args.tag_cache_bytes}"
     if args.partition_profile:
@@ -469,6 +477,10 @@ def main() -> None:
          f"WORLD_HCU_ASSET_PROFILE={asset_profile}",
          f"WORLD_HCU_BOOT_DIAG={1 if args.boot_diagnostics else 0}",
          f"WORLD_HCU_OPL_DIAG_TELEMETRY={1 if args.opl_diagnostic_telemetry else 0}",
+         f"WORLD_HCU_TELEMETRY={1 if args.telemetry else 0}",
+         f"WORLD_HCU_TELEMETRY_PS2_IP={args.telemetry_ps2_ip}",
+         f"WORLD_HCU_TELEMETRY_HOST={args.telemetry_host}",
+         f"WORLD_HCU_TELEMETRY_PORT={args.telemetry_port}",
          f"WORLD_HCU_RENDER_CLEAR_TEST={1 if args.m3_render_clear_test else 0}",
          f"WORLD_HCU_ANIMATION_TRACE_TEST={1 if args.m2_animation_trace else 0}",
          f"WORLD_HCU_M2_UI_LIFECYCLE_TEST={1 if (args.m2_ui_lifecycle_test or args.step8_mp_capacity_diagnostic) else 0}",
@@ -670,6 +682,8 @@ def main() -> None:
             "asset_profile": asset_profile,
             "boot_diagnostics": args.boot_diagnostics,
             "opl_diagnostic_telemetry": args.opl_diagnostic_telemetry,
+            "telemetry": ({"ps2_ip": args.telemetry_ps2_ip or "dhcp", "host": args.telemetry_host,
+                           "port": args.telemetry_port} if args.telemetry else None),
             "asset_root": asset_root,
             "partition_profile": args.partition_profile,
             "profile_package_root": str(args.profile_package_root),
@@ -728,6 +742,9 @@ def main() -> None:
                 "WORLD_HCU_GAMEPLAY=1 WORLD_HCU_ASSET_PROFILE=" + asset_profile +
                 f" WORLD_HCU_BOOT_DIAG={1 if args.boot_diagnostics else 0}" +
                 f" WORLD_HCU_OPL_DIAG_TELEMETRY={1 if args.opl_diagnostic_telemetry else 0}" +
+                (f" WORLD_HCU_TELEMETRY=1 WORLD_HCU_TELEMETRY_PS2_IP={args.telemetry_ps2_ip}"
+                 f" WORLD_HCU_TELEMETRY_HOST={args.telemetry_host}"
+                 f" WORLD_HCU_TELEMETRY_PORT={args.telemetry_port}" if args.telemetry else "") +
                 " WORLD_HCU_RENDER_CLEAR_TEST=" +
                 ("1" if args.m3_render_clear_test else "0") +
                 " WORLD_HCU_ANIMATION_TRACE_TEST=" +
