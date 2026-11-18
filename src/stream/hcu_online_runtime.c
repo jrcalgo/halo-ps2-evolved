@@ -1317,6 +1317,60 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 	#endif
 }
 
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+/* Step 1's check (telemetry builds): each frame, how far the local unit moved beyond what its own velocity explains
+ * (position change minus the mean of the two frames' velocities times the ticks run). The link's correction is the
+ * only thing that moves the unit from outside its physics; a jump with no correction that frame is unexplained by
+ * the link. Logged every 300 frames: frames, frames over 50 mm, the largest, and how many of those had a correction. */
+static void local_jump_check(void)
+{
+	static long last_unit = -1, last_time, frames, over, over_corrected, teleports;
+	static float last_x, last_y, last_z, last_vx, last_vy, last_vz, max_mm;
+	static uint32_t last_corrections;
+	struct player_datum *player = player_try_and_get(local_player_get_player_index(0));
+	struct object_datum *object;
+	hcu_link_stats stats;
+	uint32_t corrections;
+	long now = game_time_get();
+	hcu_link_stats_get(&stats, 0);
+	corrections = stats.corrections;
+	if (!player || player->unit_index == -1 || !(object = object_try_and_get(player->unit_index))) {
+		last_unit = -1;
+		return;
+	}
+	if (player->unit_index == last_unit && now > last_time) {
+		float ticks = (float)(now - last_time);
+		float ex = (last_vx + object->object.translational_velocity.i) * 0.5f * ticks;
+		float ey = (last_vy + object->object.translational_velocity.j) * 0.5f * ticks;
+		float ez = (last_vz + object->object.translational_velocity.k) * 0.5f * ticks;
+		float dx = object->object.position.x - last_x - ex, dy = object->object.position.y - last_y - ey;
+		float dz = object->object.position.z - last_z - ez;
+		float mm = sqrtf(dx * dx + dy * dy + dz * dz) * 1000.f;
+		frames++;
+		if (mm > 2000.f) teleports++; /* a respawn or a teleporter */
+		else {
+			if (mm > max_mm) max_mm = mm;
+			if (mm > 50.f) {
+				over++;
+				if (corrections != last_corrections) over_corrected++;
+			}
+		}
+		if (frames % 300 == 0)
+			printf("HALO_PS2_LOCAL local-jump frames=%ld over50mm=%ld with_correction=%ld max_mm=%.0f teleports=%ld\n",
+				frames, over, over_corrected, (double)max_mm, teleports);
+	}
+	if (now != last_time || player->unit_index != last_unit) {
+		last_unit = player->unit_index;
+		last_time = now;
+		last_x = object->object.position.x; last_y = object->object.position.y; last_z = object->object.position.z;
+		last_vx = object->object.translational_velocity.i;
+		last_vy = object->object.translational_velocity.j;
+		last_vz = object->object.translational_velocity.k;
+		last_corrections = corrections;
+	}
+}
+#endif
+
 void hcu_online_service_frame(void)
 {
 	if (!hcu_chain_online) return;
@@ -1333,4 +1387,7 @@ void hcu_online_service_frame(void)
 	s_tick_hook = 0;
 	lock_local_damage();
 	hcu_link_net_pump();
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	local_jump_check();
+#endif
 }

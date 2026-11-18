@@ -152,3 +152,14 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
 **Known flaws of the rig:**
 - the host's own placed player falls out of the map;
 - the console still draws its old weapon, because it cannot make a host-given one.
+
+## Step 1: per-frame jumps of the local unit, measured (run `step1-jumps`)
+
+Telemetry builds now check, each frame, how far the local unit moved beyond what its own velocity explains (`local_jump_check` in `hcu_online_runtime.c`, logged as `local-jump`).
+
+- **Frames:** 6,000 (the run, strafe-jump and fire phases).
+- **Over 50 mm:** 14 frames, and **all 14 fell on a frame with a link correction**. None is unexplained; the largest was 161 mm.
+- **Teleports:** 2 over 2 m, which are the spawn and the respawn.
+- **Jumps:** 28 of 28 presses reached the companion again.
+
+**Step 1 passes:** there are no unexplained per-frame jumps. The remaining visible ones are the self-correction's (14 in 200 s, up to 16 cm); shrinking them is a tuning question for the correction blend.
