@@ -68,9 +68,10 @@ static void fail(const char *status)
 	s_tx_len = 0;
 	s_tx_off = 0;
 	s_rx_len = 0;
+	printf("HALO_PS2_LOCAL link-net failed status=%s phase=%d wait=%d\n", status ? status : "",
+		s_phase, s_wait);
 	s_phase = PHASE_FAILED;
 	hcu_link_set_status(status);
-	printf("HALO_PS2_LOCAL link-net failed status=%s\n", status ? status : "");
 }
 
 static int resident(const char *name)
@@ -137,14 +138,21 @@ static int bring_lwip(void)
 	memset(&gateway, 0, sizeof gateway);
 #if defined(HCU_NET_STATIC_IP)
 	/* Static address for a PS2 cabled straight to a PC with no DHCP server
-	 * (telemetry builds; tools/ee-world.mk WORLD_HCU_TELEMETRY). */
-	ip.addr = inet_addr(HCU_NET_STATIC_IP);
-	mask.addr = inet_addr(HCU_NET_STATIC_NETMASK);
-	gateway.addr = inet_addr(HCU_NET_STATIC_GATEWAY);
+	 * (telemetry builds; tools/ee-world.mk WORLD_HCU_TELEMETRY). inet_addr
+	 * returns 0 until ps2ipInit has installed lwIP's socket operations into
+	 * libcglue, so the stack starts with zero addresses and the static ones
+	 * are applied afterwards, the same way DHCP is switched on. */
 	result = ps2ipInit(&ip, &mask, &gateway);
-	printf("HALO_PS2_LOCAL link-net lwip result=%d static=%s\n", result, HCU_NET_STATIC_IP);
+	printf("HALO_PS2_LOCAL link-net lwip result=%d\n", result);
 	if (result != 0) return -1;
-	(void)info;
+	if (ps2ip_getconfig("sm0", &info) != 1) return -1;
+	info.ipaddr.s_addr = inet_addr(HCU_NET_STATIC_IP);
+	info.netmask.s_addr = inet_addr(HCU_NET_STATIC_NETMASK);
+	info.gw.s_addr = inet_addr(HCU_NET_STATIC_GATEWAY);
+	info.dhcp_enabled = 0;
+	result = ps2ip_setconfig(&info);
+	printf("HALO_PS2_LOCAL link-net static result=%d address=%s\n", result, inet_ntoa(info.ipaddr));
+	if (result != 1 || !info.ipaddr.s_addr) return -1;
 #else
 	/* Zero addresses, then DHCP. PCSX2 Sockets answers DHCP with
 	 * 192.0.2.100; that subnet is not applied unless the server offers it.
