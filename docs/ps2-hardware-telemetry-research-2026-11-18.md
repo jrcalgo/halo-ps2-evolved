@@ -664,3 +664,29 @@ no ring drops. Median frame period was 33.37 ms (p99 44.2 ms). Sender cost was p
 0.089 ms, against the 0.33 ms budget, so no decimation. This proves the code path in the emulator. It
 does not prove that the guest's stack and OPL's in-game modules coexist on hardware (E4), and it does not
 measure real-console cost (E5).
+
+### Wire version 2: per-phase, counters, context, spikes
+
+Version 1 could say whether a frame was slow in the render work, the vsync wait or between render ticks, but
+not which subsystem was responsible. Version 2 adds three per-frame records and one event. The receiver
+still reads version 1.
+
+- **PROBE (type 4):** the frame's `hcu_c3_frame_probe` (`src/stream/hcu_c3_phase_probe.h`, 69 words):
+  views build, GS wait, video wait, submit, publication, and inside the views visibility, clip, sort, world,
+  objects, HUD, overlay and other, plus texture-cache loads, evictions and refusals. Telemetry builds turn on
+  `HALO_PS2_C3_PHASE_PROBE` (`tools/ee-world.mk`), which prints nothing.
+- **COUNTERS (type 5):** objects drawn, triangles, FX drawn, effects selected, model and texture misses,
+  active and refused sound voices, disc bytes and time (every `hcu_c2_read_at`), and the snapshot's object,
+  effect, decal, FX-request, particle-root and FX-dropped counts.
+- **CONTEXT (type 6):** firing, zoom level, in a vehicle, alive, view count, players in the game, local
+  players (read from CE in `src/stream/hcu_telemetry_ce.c`); body, shield and the held weapon's rounds from the
+  snapshot's HUD values; and an FNV-1a hash of the map partition name.
+- **SPIKE event (code 7):** sent for every frame over 36 ms, never decimated. It names which coarse phase
+  (work, present, outside) grew most over its running average and by how many milliseconds.
+
+A frame's records are now sent when the next frame starts, so FRAME's period is the frame's own duration
+rather than the gap since the previous one. The sender sends up to 4 datagrams every 5 frames (about
+13 KB/s at 30 FPS).
+`python3 tools/ps2_telemetry_report.py SESSION.jsonl` joins the records by frame number. It prints each
+phase's median, p95 and p99, and for every spike the phases that grew most against their median, what the
+player was doing, and the work counts for that frame.
