@@ -47,6 +47,11 @@ PHASES = (
     ("strafe-jump", ["a:2", "k", "d:2", "k", "a:2", "k", "d:2", "k"] * 7),
     ("fire", ["q:1.5", "wait0.5", "w:1", "q:1.5", "wait0.5", "d:1"] * 10),
 )
+# --phases aim: L2 (key 1) held with fire. Telemetry builds aim the console's control at the nearest remote player where
+# the console draws it (hcu_online_runtime.c), so hits measure aiming at what the screen shows.
+AIM_PHASES = (
+    ("aim-fire", ["1+q:1.5", "wait0.6"] * 80),
+)
 
 
 class Keys:
@@ -66,13 +71,16 @@ class Keys:
         if ":" in token:
             token, h = token.split(":")
             hold = float(h)
-        name = token if len(token) > 1 else token.lower()
-        code = self.d.keysym_to_keycode(self.XK.string_to_keysym(name))
+        # "1+q" holds both keys together
+        codes = [self.d.keysym_to_keycode(self.XK.string_to_keysym(part if len(part) > 1 else part.lower()))
+                 for part in token.split("+")]
         log.write(json.dumps({"t": time.time(), "key": token, "hold": hold}) + "\n")
-        self.xtest.fake_input(self.d, self.X.KeyPress, code)
+        for code in codes:
+            self.xtest.fake_input(self.d, self.X.KeyPress, code)
         self.d.sync()
         time.sleep(hold)
-        self.xtest.fake_input(self.d, self.X.KeyRelease, code)
+        for code in reversed(codes):
+            self.xtest.fake_input(self.d, self.X.KeyRelease, code)
         self.d.sync()
         time.sleep(0.15)
 
@@ -174,6 +182,11 @@ def main() -> int:
                         help="PCSX2 -datapath to copy settings and memory cards from (the card holds the console's "
                              "saved link server address; it must point at this PC's port --link-port)")
     parser.add_argument("--link-port", type=int, default=LINK_PORT)
+    parser.add_argument("--phases", choices=("default", "aim"), default="default")
+    parser.add_argument("--companion-env", action="append", default=[], metavar="KEY=VALUE",
+                        help="extra environment for the console's companion (test switches)")
+    parser.add_argument("--host-env", action="append", default=[], metavar="KEY=VALUE",
+                        help="extra environment for the OpenCE host")
     parser.add_argument("--snapshot-hz", type=float, default=None,
                         help="HALO_PS2_LINK_SNAPSHOT_HZ for the console's companion (players and self a second)")
     parser.add_argument("--pylib", type=Path, help="directory holding python-xlib, when it is not installed")
@@ -200,7 +213,8 @@ def main() -> int:
             [str(args.companion.resolve())], cwd=run / "host", stdout=host_log.open("w"), stderr=subprocess.STDOUT,
             env={**base, **quiet, "HOME": str(run / "host"), "XDG_RUNTIME_DIR": str(run / "host"),
                  "HALO_CONFIG_FILE": str(run / "host/config.toml"), "HALO_NETWORK_TEST": "host:bloodgulch:slayer",
-                 "HALO_NETWORK_TEST_START": "150", "HALO_NETWORK_TEST_KILL": "0"}))
+                 "HALO_NETWORK_TEST_START": "150", "HALO_NETWORK_TEST_KILL": "0",
+                 **dict(kv.split("=", 1) for kv in args.host_env)}))
         invite = wait_for(host_log, r"network test: invite.*?(halo://join/[0-9a-f]+)", 90)
         if not invite:
             sys.exit("the host gave no invite (host.log)")
@@ -217,6 +231,7 @@ def main() -> int:
         bridge_env = {**base, "HALO_PS2_LINK_INVITE": invite, "HALO_PS2_LINK_DIRECT_MAP": "bloodgulch",
                       "HALO_PS2_LINK_DIRECT_ONLY": "1",
                       **({"HALO_PS2_LINK_SNAPSHOT_HZ": str(args.snapshot_hz)} if args.snapshot_hz else {}),
+                      **dict(kv.split("=", 1) for kv in args.companion_env),
                       "HALO_PS2_LINK_LOG_CONTROL": "1", "HALO_PS2_LINK_STATS": str(run / "companion-stats.jsonl")}
         for item in args.bridge_env:
             key, _, value = item.partition("=")
@@ -249,7 +264,7 @@ def main() -> int:
             screenshot(DISPLAY, run / "shots/poll.png", args.pylib)
             sys.exit("the console never reached the game: no LINK telemetry (shots/poll.png)")
         time.sleep(10)
-        for name, tokens in PHASES:
+        for name, tokens in (AIM_PHASES if args.phases == "aim" else PHASES):
             pad.write(json.dumps({"t": time.time(), "phase": name}) + "\n")
             screenshot(DISPLAY, run / f"shots/{name}-start.png", args.pylib)
             keys.script(tokens, pad)

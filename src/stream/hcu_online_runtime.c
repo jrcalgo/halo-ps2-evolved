@@ -50,6 +50,9 @@ void hcu_online_set_paused(int paused)
 }
 
 static uint32_t hcu_online_view_tick(void);
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+static void test_aim(hcu_link_control *control);
+#endif
 
 void hcu_online_note_action(struct player_action const *action)
 {
@@ -66,6 +69,9 @@ void hcu_online_note_action(struct player_action const *action)
 	s_action.grenade = (int8_t)action->desired_grenade_index;
 	s_action.zoom = (int8_t)action->desired_zoom_level;
 	s_action.view_tick = hcu_online_view_tick();
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	test_aim(&s_action);
+#endif
 	hcu_link_queue_control(&s_action);
 }
 
@@ -196,6 +202,35 @@ static int s_smoothed_count = -1;
 /* the watched remote (the nearest to the local player: the one being looked at and fought) for the jerk counters: its
  * last two drawn and raw places */
 static struct { uint32_t unit_id; int have; float drawn[2][3], raw[2][3]; } s_watch;
+
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+/* Test aid (telemetry builds, L2 held): the sent control looks at the centre of the nearest remote player where this
+ * console draws it, from the first-person camera. Hits then measure aiming at what the screen shows. */
+int hcu_input_bridge_test_aim_held(void);
+static void test_aim(hcu_link_control *control)
+{
+	struct observer_result const *camera;
+	float best = 0.f, dx, dy, dz;
+	int i, pick = -1;
+	if (!hcu_input_bridge_test_aim_held() || s_smoothed_count <= 0) return;
+	camera = observer_get_camera(0);
+	if (!camera) return;
+	for (i = 0; i < s_smoothed_count; ++i) {
+		float d2;
+		if (s_smoothed[i].local || !s_smoothed[i].alive || s_smoothed[i].unit_id == 0xffffffffu) continue;
+		dx = s_smoothed[i].x - camera->position.x;
+		dy = s_smoothed[i].y - camera->position.y;
+		d2 = dx * dx + dy * dy;
+		if (pick < 0 || d2 < best) { pick = i; best = d2; }
+	}
+	if (pick < 0) return;
+	dx = s_smoothed[pick].x - camera->position.x;
+	dy = s_smoothed[pick].y - camera->position.y;
+	dz = s_smoothed[pick].z + 0.3f - camera->position.z; /* within a 0.7 wu body whether its origin is feet or centre */
+	control->yaw = atan2f(dy, dx);
+	control->pitch = atan2f(dz, sqrtf(dx * dx + dy * dy));
+}
+#endif
 
 static float second_difference(float now[3], float history[2][3])
 {

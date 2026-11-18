@@ -9,6 +9,15 @@
  * throw 0x3000 from R1 (2026-11-13). Bit 0: fire held, bit 1: zoom (R3) pressed, bit 2: grenade held. */
 static unsigned s_telemetry_pad_latch;
 
+/* Telemetry builds: player 1's L2 (unused by the game on this port) held now. The online runtime then aims the control
+ * it sends at the nearest remote player as drawn: a test of where hits land (tools/online_scenario.py --phases aim). */
+static int s_test_aim_held;
+
+int hcu_input_bridge_test_aim_held(void)
+{
+	return s_test_aim_held;
+}
+
 unsigned hcu_input_bridge_telemetry_latch(void)
 {
 	unsigned latch = s_telemetry_pad_latch;
@@ -28,6 +37,7 @@ void ps2_parent_pad_poll(void)
 		if (samples[0].buttons & 0x0004u) s_telemetry_pad_latch |= 2u;
 		if (samples[0].analog[7] > 0x80u) s_telemetry_pad_latch |= 4u;
 	}
+	s_test_aim_held = samples[0].connected && (samples[0].buttons & 0x0100u) != 0;
 #endif
 	for (player = 0; player < 4; ++player)
 		ps2_input_publish_dualshock((unsigned long)player,
