@@ -1,0 +1,35 @@
+From 50bf2367be00f66f7af65e5c566fe40bcc8e9866 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 13:48:57 -0500
+Subject: [PATCH] PS2 link: TCP_NODELAY on the console's connection
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/src/posix_ps2_link.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/port/linux/src/posix_ps2_link.c b/port/linux/src/posix_ps2_link.c
+index 81c98a50..6eaf0d6f 100644
+--- a/port/linux/src/posix_ps2_link.c
++++ b/port/linux/src/posix_ps2_link.c
+@@ -5,6 +5,7 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <netinet/in.h>
++#include <netinet/tcp.h>
+ #include <stdint.h>
+ #include <string.h>
+ #include <sys/socket.h>
+@@ -163,6 +164,9 @@ void ps2_link_io_pump(void)
+ 	if (s_listen >= 0 && s_client < 0) {
+ 		int fd = accept4(s_listen, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+ 		if (fd >= 0) {
++			/* Tables are sent the moment they are built: no Nagle wait for the console's acknowledgement. */
++			int one = 1;
++			setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+ 			drop_client();
+ 			s_client = fd;
+ 		}
+-- 
+2.43.0
+
