@@ -29,9 +29,19 @@ __attribute__((used)) const char hcu_telemetry_marker[] = "HALO_PS2_TELEMETRY_V1
 #define DATAGRAMS_PER_SERVICE 2u
 #define BUDGET_CYCLES (294912u / 3u)   /* 1 percent of a 33.3 ms frame */
 #define MAX_SHIFT 2u                   /* FRAME every 1st, 2nd or 4th frame */
+#define CARD_PATH "/HALOPS2/TELEM.BIN"
+#define CARD_CAP (256 * 1024)
+#define CARD_CHUNK 8192u
+
+#if defined(__mips__)
+int hcu_main_menu_card_append(const char *path, const void *data, int size, int cap);
+#endif
 
 static hcu_tw_ring_t s_ring;
 static uint8_t s_datagram[HCU_TW_DATAGRAM_MAX] __attribute__((aligned(64)));
+#if defined(__mips__)
+static uint8_t s_card[CARD_CHUNK] __attribute__((aligned(64)));
+#endif
 static int s_ready;
 static int s_fd = -1;
 static int s_net_up;
@@ -151,12 +161,37 @@ void hcu_telemetry_event(uint32_t code, uint32_t a, uint32_t b)
 	if (s_ready) hcu_tw_push_event(&s_ring, TELEMETRY_NOW(), code, a, b);
 }
 
+/* Network down: drain the ring to the memory card in the receiver's --file framing (u16 length, datagram).
+ * Only at loading screens and the hand-off, never per frame: the card waits up to 2 s per step. */
+static void card_dump(void)
+{
+#if defined(__mips__)
+	size_t used = 0, length;
+	int result = 0;
+	while ((length = hcu_tw_pack(&s_ring, s_session, s_seq, 0, s_datagram, sizeof s_datagram)) != 0) {
+		if (used + 2u + length > sizeof s_card) {
+			result = hcu_main_menu_card_append(CARD_PATH, s_card, (int)used, CARD_CAP);
+			used = 0;
+			if (result < 0) break;
+		}
+		s_card[used] = (uint8_t)length;
+		s_card[used + 1u] = (uint8_t)(length >> 8);
+		memcpy(s_card + used + 2u, s_datagram, length);
+		used += 2u + length;
+		s_seq++;
+	}
+	if (used && result >= 0) result = hcu_main_menu_card_append(CARD_PATH, s_card, (int)used, CARD_CAP);
+	if (result < 0) hcu_tw_push_event(&s_ring, TELEMETRY_NOW(), HCU_TW_EVENT_FAULT, 0x4d43u /* 'MC' */, (uint32_t)result);
+#endif
+}
+
 void hcu_telemetry_phase(const char *phase, uint32_t cycle)
 {
 	uint32_t hash = 2166136261u;
 	if (!s_ready) return;
 	while (phase && *phase) hash = (hash ^ (uint8_t)*phase++) * 16777619u;
 	hcu_tw_push_event(&s_ring, TELEMETRY_NOW(), HCU_TW_EVENT_MAP, hash, cycle);
+	if (!s_net_up) card_dump();
 }
 
 static void send_some(uint32_t limit)
@@ -206,5 +241,6 @@ void hcu_telemetry_flush(void)
 	if (!s_ready) return;
 	hcu_tw_push_event(&s_ring, TELEMETRY_NOW(), HCU_TW_EVENT_SHUTDOWN, 0, 0);
 	if (s_net_up) send_some(8u);
+	else card_dump();
 	close_socket();
 }

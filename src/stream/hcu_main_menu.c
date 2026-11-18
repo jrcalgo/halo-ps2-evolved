@@ -1315,6 +1315,30 @@ static void menu_storage_save_gt_names(const hcu_main_menu_state *state)
 		(unsigned)sizeof(s_menu_gtnames_save));
 }
 
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+/* Telemetry fallback when the network is down (src/stream/hcu_telemetry.c): append `size` bytes to `path`,
+ * starting the file again once it would pass `cap`. `data` must be 64-byte aligned. Returns the bytes
+ * written, or a negative libmc result. Called only at loading screens: every step waits on the card. */
+int hcu_main_menu_card_append(const char *path, const void *data, int size, int cap)
+{
+	int fd, end, written;
+	if (!menu_storage_ready()) return -1;
+	(void)menu_mc_sync_result(mcMkDir(0, 0, "/HALOPS2"));
+	fd = menu_mc_sync_result(mcOpen(0, 0, path, MENU_MC_WRITE | MENU_MC_CREATE));
+	if (fd < 0) return fd;
+	end = menu_mc_sync_result(mcSeek(fd, 0, 2 /* SEEK_END */));
+	if (end < 0 || end + size > cap) {
+		(void)menu_mc_sync_result(mcClose(fd));
+		fd = menu_mc_sync_result(mcOpen(0, 0, path, MENU_MC_WRITE | MENU_MC_CREATE | MENU_MC_TRUNCATE));
+		if (fd < 0) return fd;
+	}
+	written = menu_mc_sync_result(mcWrite(fd, data, size));
+	(void)menu_mc_sync_result(mcFlush(fd));
+	(void)menu_mc_sync_result(mcClose(fd));
+	return written;
+}
+#endif
+
 static void menu_storage_load(hcu_main_menu_state *state)
 {
 	unsigned p; int fd, read_bytes;
