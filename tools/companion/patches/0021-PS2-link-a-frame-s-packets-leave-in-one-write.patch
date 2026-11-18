@@ -1,0 +1,86 @@
+From 224bea81426b70b51877c31e4a689e324f332d3d Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 14:13:28 -0500
+Subject: [PATCH] PS2 link: a frame's packets leave in one write
+
+With TCP_NODELAY each send() is its own segment, and each segment the console receives
+costs its lwIP ~0.7 ms of EE. ps2_link_io_send now only queues; the host update ends
+with ps2_link_io_flush (a full buffer still flushes early).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c |  9 +++++++++
+ port/linux/src/posix_ps2_link.c | 17 ++++++++++++++++-
+ port/linux/src/ps2_link_io.h    |  1 +
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 3ab98418..f632ae15 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -1354,7 +1354,16 @@ void ps2_link_host_after_control(void)
+ 		((unsigned)s_control[1] << 16) | ((unsigned)s_control[2] << 8) | s_control[3];
+ }
+ 
++static void host_update(boolean main_menu_loaded, real seconds);
++
++/* The frame's packets leave together, in one write. */
+ void ps2_link_host_update(boolean main_menu_loaded, real seconds)
++{
++	host_update(main_menu_loaded, seconds);
++	ps2_link_io_flush();
++}
++
++static void host_update(boolean main_menu_loaded, real seconds)
+ {
+ 	unsigned char payload[1500];
+ 	int type = 0, len;
+diff --git a/port/linux/src/posix_ps2_link.c b/port/linux/src/posix_ps2_link.c
+index 6eaf0d6f..f5d4541c 100644
+--- a/port/linux/src/posix_ps2_link.c
++++ b/port/linux/src/posix_ps2_link.c
+@@ -261,6 +261,15 @@ int ps2_link_io_send(int type, const unsigned char *payload, int len)
+ 		frame[frame_len++] = 0;
+ 	memcpy(frame + frame_len, "CMPH", 4);
+ 	frame_len += 4;
++	if (s_out_len + frame_len > USB_MAX) {
++		/* full: what is queued goes now, and the packet waits only if the socket takes none of it */
++		flush_out();
++		if (s_out_off && s_out_off < s_out_len) {
++			memmove(s_out, s_out + s_out_off, (size_t)(s_out_len - s_out_off));
++			s_out_len -= s_out_off;
++			s_out_off = 0;
++		}
++	}
+ 	if (s_out_len + frame_len > USB_MAX) {
+ 		s_stats.full_drops++;
+ 		return -1;
+@@ -270,6 +279,12 @@ int ps2_link_io_send(int type, const unsigned char *payload, int len)
+ 	if (type >= 64 && type < 64 + PS2_LINK_IO_STAT_TYPES)
+ 		s_stats.sends[type - 64]++;
+ 	s_stats.bytes += (unsigned long)frame_len;
+-	flush_out();
++	/* Not written yet: ps2_link_io_flush sends a frame's packets in one write. With TCP_NODELAY each write is a
++	 * segment of its own, and each segment costs the console's lwIP ~0.7 ms of EE (PCSX2 telemetry, 2026-11-18). */
+ 	return 0;
+ }
++
++void ps2_link_io_flush(void)
++{
++	flush_out();
++}
+diff --git a/port/linux/src/ps2_link_io.h b/port/linux/src/ps2_link_io.h
+index 07767f12..a7b94e76 100644
+--- a/port/linux/src/ps2_link_io.h
++++ b/port/linux/src/ps2_link_io.h
+@@ -9,6 +9,7 @@ int ps2_link_io_connected(void);
+ /* One decoded H6 packet. Returns the payload size, or 0. type is the H6 type. */
+ int ps2_link_io_take(int *type, unsigned char *payload, int cap);
+ int ps2_link_io_send(int type, const unsigned char *payload, int len);
++void ps2_link_io_flush(void); /* writes what ps2_link_io_send queued */
+ 
+ /* Cumulative counters for HALO_PS2_LINK_STATS (game/ps2_link_host.c). Types 64..95 are the companion's sends. */
+ #define PS2_LINK_IO_STAT_TYPES 32
+-- 
+2.43.0
+
