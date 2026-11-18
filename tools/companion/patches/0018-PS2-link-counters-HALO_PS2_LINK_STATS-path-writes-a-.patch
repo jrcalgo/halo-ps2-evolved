@@ -1,0 +1,198 @@
+From f31273b062016a88207c1d8ab10864883f6602e8 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 12:53:02 -0500
+Subject: [PATCH] PS2 link counters: HALO_PS2_LINK_STATS=<path> writes a JSON
+ line a second of sends by type, drops and control age
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 66 +++++++++++++++++++++++++++++++++
+ port/linux/src/posix_ps2_link.c | 24 ++++++++++--
+ port/linux/src/ps2_link_io.h    | 12 ++++++
+ 3 files changed, 99 insertions(+), 3 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 7afb285c..6d033e82 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -26,6 +26,7 @@ back down the link.
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <time.h>
+ #include <math.h>
+ 
+ #define PS2_LINK_PORT 6467
+@@ -113,6 +114,68 @@ static unsigned char s_control[32];
+ static int s_have_control;
+ static float s_control_age;
+ static unsigned s_control_applied_tick = 0xffffffffu;
++
++/* HALO_PS2_LINK_STATS=<path>: one JSON line a second of what the companion sent the console and how its control
++ * input aged (read beside the console's LINK telemetry by tools/online_scenario.py). */
++static FILE *s_stats_file;
++
++/* The port's stdio.h turns fopen into the Xbox-path opener (d:\\ and z:\\ roots); the stats path is a host path. */
++static FILE *stats_open(const char *path)
++{
++#ifdef fopen
++#undef fopen
++#endif
++	return fopen(path, "a");
++}
++static int s_stats_checked;
++static float s_stats_elapsed, s_stats_control_age_max;
++static unsigned long s_stats_deadman_ticks, s_stats_controls_applied;
++static struct ps2_link_io_stats s_stats_before;
++static unsigned s_stats_tick_before = 0xffffffffu;
++
++static void stats_tick(real seconds)
++{
++	static const struct { int type; const char *name; } names[] = {
++		{64, "welcome"}, {65, "status"}, {66, "games"}, {67, "load"}, {69, "ended"}, {70, "players"},
++		{72, "self"}, {73, "scores"}, {74, "world"}, {75, "damage"}, {76, "loadout"}, {77, "sound"},
++		{78, "aim"}, {79, "player_control"}};
++	struct ps2_link_io_stats now;
++	unsigned i;
++	if (!s_stats_checked) {
++		const char *path = getenv("HALO_PS2_LINK_STATS");
++		s_stats_checked = 1;
++		if (path && *path)
++			s_stats_file = stats_open(path);
++	}
++	if (!s_stats_file)
++		return;
++	if (s_control_age > s_stats_control_age_max)
++		s_stats_control_age_max = s_control_age;
++	s_stats_elapsed += seconds;
++	if (s_stats_elapsed < 1.0f)
++		return;
++	ps2_link_io_stats(&now);
++	fprintf(s_stats_file, "{\"t\":%ld,\"seconds\":%.3f,\"sends\":{", (long)time(NULL), (double)s_stats_elapsed);
++	for (i = 0; i < sizeof names / sizeof names[0]; ++i)
++		fprintf(s_stats_file, "%s\"%s\":%lu", i ? "," : "", names[i].name,
++			now.sends[names[i].type - 64] - s_stats_before.sends[names[i].type - 64]);
++	fprintf(s_stats_file, "},\"bytes\":%lu,\"full_drops\":%lu,\"disconnects\":%lu,\"received\":%lu,"
++		"\"in_drops\":%lu,\"control_age_max\":%.3f,\"deadman_ticks\":%lu,\"controls_applied\":%lu,"
++		"\"applied_tick\":%u,\"applied_tick_advance\":%d}\n",
++		now.bytes - s_stats_before.bytes, now.full_drops - s_stats_before.full_drops,
++		now.disconnects - s_stats_before.disconnects, now.received - s_stats_before.received,
++		now.in_drops - s_stats_before.in_drops, (double)s_stats_control_age_max, s_stats_deadman_ticks,
++		s_stats_controls_applied, s_control_applied_tick,
++		s_stats_tick_before == 0xffffffffu || s_control_applied_tick == 0xffffffffu ? 0 :
++			(int)(s_control_applied_tick - s_stats_tick_before));
++	fflush(s_stats_file);
++	s_stats_before = now;
++	s_stats_tick_before = s_control_applied_tick;
++	s_stats_elapsed = 0.f;
++	s_stats_control_age_max = 0.f;
++	s_stats_deadman_ticks = 0;
++	s_stats_controls_applied = 0;
++}
+ static int s_listen_port;
+ static float s_listen_retry_wait;
+ 
+@@ -1202,6 +1265,7 @@ void ps2_link_host_after_control(void)
+ 		return;
+ 	control = player_control_get(0);
+ 	if (!ps2_link_io_connected() || s_control_age > 0.2f) {
++		s_stats_deadman_ticks++;
+ 		control->control_flags = 0;
+ 		control->throttle.i = control->throttle.j = 0.f;
+ 		control->primary_trigger = 0.f;
+@@ -1227,6 +1291,7 @@ void ps2_link_host_after_control(void)
+ 		}
+ 	}
+ 	control->zoom_level = (short)(signed char)s_control[31];
++	s_stats_controls_applied++;
+ 	s_control_applied_tick = ((unsigned)s_control[0] << 24) |
+ 		((unsigned)s_control[1] << 16) | ((unsigned)s_control[2] << 8) | s_control[3];
+ }
+@@ -1238,6 +1303,7 @@ void ps2_link_host_update(boolean main_menu_loaded, real seconds)
+ 	(void)main_menu_loaded;
+ 	s_active = 1;
+ 	s_control_age += seconds;
++	stats_tick(seconds);
+ 	if (!s_listen_port) {
+ 		const char *setting = getenv("HALO_PS2_LINK_PORT");
+ 		char *end = NULL;
+diff --git a/port/linux/src/posix_ps2_link.c b/port/linux/src/posix_ps2_link.c
+index 2cba6b3a..81c98a50 100644
+--- a/port/linux/src/posix_ps2_link.c
++++ b/port/linux/src/posix_ps2_link.c
+@@ -56,10 +56,20 @@ int ps2_link_io_start(unsigned short port)
+ 	return 0;
+ }
+ 
++static struct ps2_link_io_stats s_stats;
++
++void ps2_link_io_stats(struct ps2_link_io_stats *out)
++{
++	if (out)
++		*out = s_stats;
++}
++
+ static void drop_client(void)
+ {
+-	if (s_client >= 0)
++	if (s_client >= 0) {
+ 		close(s_client);
++		s_stats.disconnects++;
++	}
+ 	s_client = -1;
+ 	s_in_len = 0;
+ 	s_out_len = s_out_off = 0;
+@@ -74,8 +84,11 @@ static void queue_packet(const unsigned char *h6, int len)
+ 	payload = (h6[4] << 8) | h6[5];
+ 	if (8 + payload > len || 8 + payload > H6_MAX)
+ 		return;
+-	if (s_packet_count >= 8)
++	if (s_packet_count >= 8) {
++		s_stats.in_drops++;
+ 		return;
++	}
++	s_stats.received++;
+ 	type = h6[3];
+ 	memcpy(s_packets[s_packet_tail], h6, (size_t)(8 + payload));
+ 	s_packets[s_packet_tail][3] = (unsigned char)type;
+@@ -244,10 +257,15 @@ int ps2_link_io_send(int type, const unsigned char *payload, int len)
+ 		frame[frame_len++] = 0;
+ 	memcpy(frame + frame_len, "CMPH", 4);
+ 	frame_len += 4;
+-	if (s_out_len + frame_len > USB_MAX)
++	if (s_out_len + frame_len > USB_MAX) {
++		s_stats.full_drops++;
+ 		return -1;
++	}
+ 	memcpy(s_out + s_out_len, frame, (size_t)frame_len);
+ 	s_out_len += frame_len;
++	if (type >= 64 && type < 64 + PS2_LINK_IO_STAT_TYPES)
++		s_stats.sends[type - 64]++;
++	s_stats.bytes += (unsigned long)frame_len;
+ 	flush_out();
+ 	return 0;
+ }
+diff --git a/port/linux/src/ps2_link_io.h b/port/linux/src/ps2_link_io.h
+index 7351cd5c..07767f12 100644
+--- a/port/linux/src/ps2_link_io.h
++++ b/port/linux/src/ps2_link_io.h
+@@ -10,4 +10,16 @@ int ps2_link_io_connected(void);
+ int ps2_link_io_take(int *type, unsigned char *payload, int cap);
+ int ps2_link_io_send(int type, const unsigned char *payload, int len);
+ 
++/* Cumulative counters for HALO_PS2_LINK_STATS (game/ps2_link_host.c). Types 64..95 are the companion's sends. */
++#define PS2_LINK_IO_STAT_TYPES 32
++struct ps2_link_io_stats {
++	unsigned long sends[PS2_LINK_IO_STAT_TYPES]; /* packets accepted, by H6 type - 64 */
++	unsigned long bytes;                         /* framed bytes accepted for sending */
++	unsigned long full_drops;                    /* packets refused: the output buffer was full */
++	unsigned long disconnects;                   /* send or receive errors that closed the console's socket */
++	unsigned long in_drops;                      /* received packets dropped: the incoming queue was full */
++	unsigned long received;                      /* received packets queued */
++};
++void ps2_link_io_stats(struct ps2_link_io_stats *out);
++
+ #endif
+-- 
+2.43.0
+
