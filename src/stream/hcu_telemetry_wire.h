@@ -16,7 +16,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define HCU_TW_VERSION 1u
+#define HCU_TW_VERSION 2u
 #define HCU_TW_HEADER_BYTES 16u
 #define HCU_TW_RECORD_HEAD_BYTES 6u
 #define HCU_TW_RING_BYTES 32768u
@@ -25,20 +25,58 @@
 enum {
     HCU_TW_FRAME = 1, /* one per presented frame */
     HCU_TW_OWNER = 2, /* owner-memory snapshot: boot, map boundary, shutdown, periodic */
-    HCU_TW_EVENT = 3  /* rare state change: boot stage, map, network, fault */
+    HCU_TW_EVENT = 3,    /* rare state change: boot stage, map, network, fault, spike */
+    HCU_TW_PROBE = 4,    /* the frame's hcu_c3_frame_probe (src/stream/hcu_c3_phase_probe.h) as u32 words */
+    HCU_TW_COUNTERS = 5, /* per-frame work counts (HCU_TW_COUNTER_*) */
+    HCU_TW_CONTEXT = 6   /* what the player was doing (HCU_TW_CONTEXT_*) */
+};
+
+/* Every per-frame record carries the frame number it describes as its ee_count's companion: FRAME's first word,
+ * and the first payload word of PROBE (sequence/frame are its first fields), COUNTERS and CONTEXT. A frame's
+ * records are sent together, after the next frame has started, so FRAME_PERIOD is the frame's own duration. */
+enum {
+    HCU_TW_COUNTER_FRAME,
+    HCU_TW_COUNTER_OBJECTS_DRAWN,
+    HCU_TW_COUNTER_TRIANGLES,
+    HCU_TW_COUNTER_FX_DRAWN,
+    HCU_TW_COUNTER_EFFECTS_SELECTED,
+    HCU_TW_COUNTER_MODEL_MISSES,
+    HCU_TW_COUNTER_TEXTURE_MISSES,
+    HCU_TW_COUNTER_VOICES_ACTIVE,
+    HCU_TW_COUNTER_VOICES_REFUSED,   /* stolen + dropped while every voice was busy */
+    HCU_TW_COUNTER_DISC_BYTES,
+    HCU_TW_COUNTER_DISC_CYCLES,
+    HCU_TW_COUNTER_SNAP_OBJECTS,
+    HCU_TW_COUNTER_SNAP_EFFECTS,
+    HCU_TW_COUNTER_SNAP_DECALS,
+    HCU_TW_COUNTER_SNAP_FX_REQUESTS,
+    HCU_TW_COUNTER_SNAP_PARTICLE_ROOTS,
+    HCU_TW_COUNTER_SNAP_FX_DROPPED,
+    HCU_TW_COUNTER_FIELDS
+};
+
+/* CONTEXT payload. FLAGS bits: 0 fire button held (player 1's pad), 1-3 the unit's zoom level + 1
+ * (0: not zoomed), 4 in a vehicle, 5 alive, 6 the unit's trigger state, 7 zoom button pressed, 8-11 view count, 16-23 players in the game, 24-31 local players. VITALS bytes: body, shield (0..255),
+ * rounds in the held weapon's first magazine (loaded plus reserve, capped at 255), unused. MAP: FNV-1a of the partition name. */
+enum {
+    HCU_TW_CONTEXT_FRAME,
+    HCU_TW_CONTEXT_FLAGS,
+    HCU_TW_CONTEXT_VITALS,
+    HCU_TW_CONTEXT_MAP,
+    HCU_TW_CONTEXT_FIELDS
 };
 
 /* FRAME payload, u32 each (cycles of the EE Count, 294,912 per ms). Only stamps every gameplay frame
  * takes anyway, so a telemetry build times the same code as a release build. */
 enum {
     HCU_TW_FRAME_NUMBER,   /* renderer frame number */
-    HCU_TW_FRAME_PERIOD,   /* start of this frame minus start of the previous one (what FPS is) */
+    HCU_TW_FRAME_PERIOD,   /* this frame's duration: next frame start minus this frame start (what FPS is) */
     HCU_TW_FRAME_WORK,     /* frame start to video_present: simulation feed, views, GPU waits */
     HCU_TW_FRAME_PRESENT,  /* video_present: the vertical-sync sleep */
-    HCU_TW_FRAME_SPU,      /* sound requests fed during the frame */
+    HCU_TW_FRAME_SPU,      /* sound requests fed during the frame (frame start to next frame start) */
     HCU_TW_FRAME_SPU_MAX,  /* longest single sound request */
     HCU_TW_FRAME_SENDER,   /* telemetry's own cost in the previous frame */
-    HCU_TW_FRAME_FLAGS,    /* bit 0..7: decimation shift; bit 8: network up */
+    HCU_TW_FRAME_FLAGS,    /* bit 0..7: decimation shift; bit 8: network up; bit 9: kept as a spike */
     HCU_TW_FRAME_FIELDS
 };
 
@@ -53,9 +91,12 @@ enum {
     HCU_TW_EVENT_NET = 3,      /* a = 1 up / 0 down, b = IPv4 address */
     HCU_TW_EVENT_FAULT = 4,    /* a, b = fault-specific */
     HCU_TW_EVENT_SHUTDOWN = 5,
-    HCU_TW_EVENT_COST = 6      /* a = sender cycles for the last datagram, b = decimation */
+    HCU_TW_EVENT_COST = 6,     /* a = sender cycles for the last datagram, b = decimation */
+    HCU_TW_EVENT_SPIKE = 7     /* a = frame number, b = phase that grew most (HCU_TW_SPIKE_*) << 24 | excess ms x 16 */
 };
 #define HCU_TW_EVENT_FIELDS 3u
+enum { HCU_TW_SPIKE_WORK = 1, HCU_TW_SPIKE_PRESENT = 2, HCU_TW_SPIKE_OUTSIDE = 3 };
+#define HCU_TW_SPIKE_CYCLES (294912u * 36u) /* frames longer than 36 ms are always sent */
 
 typedef struct {
     uint8_t bytes[HCU_TW_RING_BYTES];
