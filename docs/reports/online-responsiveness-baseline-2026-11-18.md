@@ -73,3 +73,26 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
 - **Where the cost was:** the per-part probe (`online-cost` in the log) showed that starting remote sounds cost about 150 µs each. While the console fired, the host sent its rounds' impacts back at up to 12 a tick. The console already plays those impacts itself, so they are double-played, which is step 4's problem.
 - **What remains:** about 0.7 ms of the console's lwIP for each TCP segment received. With `TCP_NODELAY`, the companion wrote each packet as its own segment. Patch 0021 now writes a frame's packets once; its run (`onewrite-1`) was stopped before a result and still has to be measured.
 - **Step 3 consequence:** at about 0.7 ms per segment, sending every tick costs that on every frame. A higher rate needs one write per send, and probably every second tick.
+
+## Steps 3 to 6 (PCSX2, one PC)
+
+| Run | Change | Result |
+|---|---|---|
+| onewrite-2 | patch 0021: a frame's packets in one write | link cost p99 1.1 → 1.0 ms; service p99 1.03 → 1.01 ms. Little effect, no harm |
+| step3-2, crumbs, bisects | link v3, 15 Hz players and self (patch 0022) | **every match froze about 3 frames in** (see below) |
+| bisect-10hz | the same console code, companion at 10 Hz | ran the whole match; 29.9 FPS |
+| step346-3 | steps 3, 4 and 6 at 10 Hz (patches 0023–0025, engine rebuilt) | see the next list |
+
+**step346-3 in detail:**
+- **Remote smoothness (step 3):** the nearest remote player's drawn place has a second difference p99 of **14 mm**, against **220 mm** for the latest table: 6%, passing the "under 25%" line. Remotes were held 0 ticks and carried on 1. FPS 29.8, link cost p99 1.0 ms, no stream holds.
+- **Own-impact echoes (step 4):** the console dropped 12 host echoes of its own rounds' impacts. Its own projectiles are no longer in the world rows.
+- **Hit timing (step 6):** the host logged no refused hit reports. In this scenario the console fires straight ahead rather than at the bot, so only a human match can show whether hits land where they were aimed.
+
+**The 15 Hz freeze:**
+- **Breadcrumbs:** the online frame finishes, and then the main loop never starts another. About 20 s later PCSX2 logs `Cdvd Time Out 15000(msec)`. Every frozen run has that timeout and no completed run does.
+- **Bisects:** restoring the old proxy blend froze too, and so did drawing the raw rows. Only the 10 Hz rate removed it.
+- **Reading:** the IOP stalls a disc read when 15 Hz link traffic coincides with match-start streaming.
+- **Status:** the default is 10 Hz (patch 0023); `HALO_PS2_LINK_SNAPSHOT_HZ=15` remains for a hardware test. Whether hardware also stalls is open.
+- **Why the delay is 4 ticks:** remotes are drawn one 10 Hz interval (3 ticks) plus one tick of jitter behind the newest table, about 133 ms.
+
+**Step 5 (datagram pose stream): not built, by its own condition.** The plan made it conditional on head-of-line stalls showing up after steps 2 and 3. Every run here had 0 sequence gaps, 0 reorders and 0 blocked sends. Stream holds were 0 apart from one late table in one run. Loopback cannot show wire loss, though, so this has to be judged again on a real network with `tools/online_scenario.py` before UDP is ruled out for good.
