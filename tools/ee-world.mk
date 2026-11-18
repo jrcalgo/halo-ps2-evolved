@@ -138,6 +138,7 @@ EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_main.o \
 	$(WORLD_OUTPUT)/stream/hcu_net_irx.o \
 	$(WORLD_OUTPUT)/stream/hcu_online_menu.o \
 	$(WORLD_OUTPUT)/stream/hcu_online_predict.o \
+	$(WORLD_OUTPUT)/stream/hcu_online_interp.o \
 	$(WORLD_OUTPUT)/stream/hcu_online_runtime.o
 ifeq ($(WORLD_HCU_OPL_DIAG_TELEMETRY),1)
 EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_opl_diag_telemetry.o
@@ -336,7 +337,11 @@ $(WORLD_OUTPUT)/stream/hcu_online_predict.o: src/stream/hcu_online_predict.c src
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
 
-$(WORLD_OUTPUT)/stream/hcu_online_runtime.o: src/stream/hcu_online_runtime.c src/stream/hcu_link.h src/stream/hcu_online_predict.h src/stream/hcu_online_pose.h
+$(WORLD_OUTPUT)/stream/hcu_online_interp.o: src/stream/hcu_online_interp.c src/stream/hcu_online_interp.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_online_runtime.o: src/stream/hcu_online_runtime.c src/stream/hcu_link.h src/stream/hcu_online_predict.h src/stream/hcu_online_interp.h src/stream/hcu_online_pose.h
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc \
 		-fms-extensions -fshort-wchar \

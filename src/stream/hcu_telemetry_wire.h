@@ -59,6 +59,10 @@ enum {
     HCU_TW_LINK_SNAPS,
     HCU_TW_LINK_ROW_WRITES,
     HCU_TW_LINK_ROW_WRITE_MM_MAX,
+    HCU_TW_LINK_REMOTE_AHEAD,          /* remote-player ticks drawn past the newest place */
+    HCU_TW_LINK_REMOTE_HELD,           /* remote-player ticks held still */
+    HCU_TW_LINK_REMOTE_JERK_MM_MAX,    /* the watched remote's drawn place: largest second difference a tick */
+    HCU_TW_LINK_REMOTE_RAW_JERK_MM_MAX, /* the same for the latest table's place */
     HCU_TW_LINK_FIELDS
 };
 

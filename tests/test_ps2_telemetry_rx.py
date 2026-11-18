@@ -168,3 +168,8 @@ def test_link_record_decodes_and_report_classifies_spikes(tmp_path):
     assert by_frame[200]["cause"] == "local"
     assert by_frame[311]["cause"] == "link-cost" and "player_tables" in by_frame[311]["late_streams"]
     assert link["holds"]["player_tables"] == 1
+
+
+def test_link_record_remote_fields_reach_the_report():
+    from ps2_telemetry_rx import LINK_FIELDS
+    assert LINK_FIELDS[-4:] == ("remote_ahead", "remote_held", "remote_jerk_mm_max", "remote_raw_jerk_mm_max")

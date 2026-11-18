@@ -25,6 +25,7 @@ static int s_game_count;
 static hcu_link_player_state s_players[HCU_LINK_PLAYERS_MAX];
 static int s_player_count;
 static uint32_t s_player_serial;
+static uint32_t s_player_tick;
 static hcu_link_world_object s_world_objects[HCU_LINK_WORLD_OBJECTS_MAX];
 static int s_world_object_count;
 static hcu_link_damage s_damage;
@@ -67,6 +68,8 @@ void hcu_link_stats_get(hcu_link_stats *out, int reset_max)
 		s_stats.tx_depth_max = 0;
 		s_stats.correction_mm_max = 0;
 		s_stats.row_write_mm_max = 0;
+		s_stats.remote_jerk_mm_max = 0;
+		s_stats.remote_raw_jerk_mm_max = 0;
 	}
 }
 
@@ -111,6 +114,15 @@ void hcu_link_stats_note_row_write(float distance)
 	uint32_t mm = to_mm(distance);
 	s_stats.row_writes++;
 	if (mm > s_stats.row_write_mm_max) s_stats.row_write_mm_max = mm;
+}
+
+void hcu_link_stats_note_remote(int mode, float jerk, float raw_jerk)
+{
+	uint32_t mm = to_mm(jerk), raw = to_mm(raw_jerk);
+	if (mode == 2) s_stats.remote_ahead++;
+	else if (mode == 3) s_stats.remote_held++;
+	if (mm > s_stats.remote_jerk_mm_max) s_stats.remote_jerk_mm_max = mm;
+	if (raw > s_stats.remote_raw_jerk_mm_max) s_stats.remote_raw_jerk_mm_max = raw;
 }
 
 static uint16_t rd_u16(const uint8_t *p)
@@ -339,7 +351,7 @@ int hcu_link_encode_name(uint8_t *dst, int cap, const char *name, uint16_t seq)
 
 int hcu_link_encode_control(uint8_t *dst, int cap, const hcu_link_control *c, uint16_t seq)
 {
-	uint8_t payload[32];
+	uint8_t payload[36];
 	if (!c) return -1;
 	memset(payload, 0, sizeof payload);
 	wr_u32(payload, c->tick);
@@ -353,7 +365,8 @@ int hcu_link_encode_control(uint8_t *dst, int cap, const hcu_link_control *c, ui
 	payload[29] = (uint8_t)c->weapon;
 	payload[30] = (uint8_t)c->grenade;
 	payload[31] = (uint8_t)c->zoom;
-	return hcu_link_encode(dst, cap, HCU_LINK_CONTROL, payload, 32, seq);
+	wr_u32(payload + 32, c->view_tick);
+	return hcu_link_encode(dst, cap, HCU_LINK_CONTROL, payload, 36, seq);
 }
 
 const char *hcu_link_kind_label(int kind)
@@ -695,6 +708,11 @@ int hcu_link_latest_self(hcu_link_self *self)
 
 int hcu_link_in_lobby(void) { return s_lobby; }
 
+uint32_t hcu_link_player_tick(void)
+{
+	return s_player_tick;
+}
+
 int hcu_link_player_snapshot(uint32_t *serial, const hcu_link_player_state **players)
 {
 	if (serial) *serial = s_player_serial;
@@ -890,12 +908,13 @@ int hcu_link_take_damage(uint32_t *seen, hcu_link_damage *out)
 static int ingest_players(const uint8_t *payload, int len)
 {
 	hcu_link_player_state next[HCU_LINK_PLAYERS_MAX];
-	uint32_t serial;
-	int n, i, at = 5;
-	if (!payload || len < 5) return -1;
+	uint32_t serial, tick;
+	int n, i, at = 9;
+	if (!payload || len < 9) return -1;
 	serial = rd_u32(payload);
 	n = payload[4];
-	if (n > HCU_LINK_PLAYERS_MAX || len != 5 + n * 36 ||
+	tick = rd_u32(payload + 5);
+	if (n > HCU_LINK_PLAYERS_MAX || len != 9 + n * 36 ||
 		(s_player_serial && (int32_t)(serial - s_player_serial) <= 0)) return -1;
 	memset(next, 0, sizeof next);
 	for (i = 0; i < n; ++i, at += 36) {
@@ -921,6 +940,7 @@ static int ingest_players(const uint8_t *payload, int len)
 	memcpy(s_players, next, (size_t)n * sizeof next[0]);
 	s_player_count = n;
 	s_player_serial = serial;
+	s_player_tick = tick;
 	return 0;
 }
 
@@ -1063,7 +1083,7 @@ void hcu_link_queue_input(uint32_t frame)
 }
 void hcu_link_queue_control(const hcu_link_control *c)
 {
-	uint8_t payload[32];
+	uint8_t payload[36];
 	int tail, n;
 	if (!c) return;
 	memset(payload, 0, sizeof payload);
@@ -1078,6 +1098,7 @@ void hcu_link_queue_control(const hcu_link_control *c)
 	payload[29] = (uint8_t)c->weapon;
 	payload[30] = (uint8_t)c->grenade;
 	payload[31] = (uint8_t)c->zoom;
+	wr_u32(payload + 32, c->view_tick);
 	/* Only the latest unsent pad state matters. Keep the reliable HELLO,
 	 * LIST, JOIN and LEAVE packets ahead of it when the socket backs up. */
 	if (s_out_count > 0) {
@@ -1089,13 +1110,13 @@ void hcu_link_queue_control(const hcu_link_control *c)
 			 * packet at most. */
 			wr_u32(payload + 5, rd_u32(s_out[tail] + HCU_LINK_HEADER_SIZE + 5) | c->flags);
 			n = hcu_link_encode(s_out[tail], HCU_LINK_PACKET_MAX,
-				HCU_LINK_CONTROL, payload, 32, seq);
+				HCU_LINK_CONTROL, payload, (int)sizeof payload, seq);
 			if (n > 0) s_out_len[tail] = n;
 			s_stats.tx_replaced++;
 			return;
 		}
 	}
-	queue_encoded(HCU_LINK_CONTROL, payload, 32);
+	queue_encoded(HCU_LINK_CONTROL, payload, (int)sizeof payload);
 }
 
 int hcu_link_take_outbound(uint8_t *dst, int cap)

@@ -174,6 +174,8 @@ def main() -> int:
                         help="PCSX2 -datapath to copy settings and memory cards from (the card holds the console's "
                              "saved link server address; it must point at this PC's port --link-port)")
     parser.add_argument("--link-port", type=int, default=LINK_PORT)
+    parser.add_argument("--snapshot-hz", type=float, default=None,
+                        help="HALO_PS2_LINK_SNAPSHOT_HZ for the console's companion (players and self a second)")
     parser.add_argument("--pylib", type=Path, help="directory holding python-xlib, when it is not installed")
     parser.add_argument("--bridge-env", action="append", default=[], metavar="KEY=VALUE",
                         help="extra companion environment (test switches), repeatable")
@@ -214,6 +216,7 @@ def main() -> int:
         # internet servers first and the menu keys join one of them (seen 2026-11-18: a public Wizard server).
         bridge_env = {**base, "HALO_PS2_LINK_INVITE": invite, "HALO_PS2_LINK_DIRECT_MAP": "bloodgulch",
                       "HALO_PS2_LINK_DIRECT_ONLY": "1",
+                      **({"HALO_PS2_LINK_SNAPSHOT_HZ": str(args.snapshot_hz)} if args.snapshot_hz else {}),
                       "HALO_PS2_LINK_LOG_CONTROL": "1", "HALO_PS2_LINK_STATS": str(run / "companion-stats.jsonl")}
         for item in args.bridge_env:
             key, _, value = item.partition("=")

@@ -181,6 +181,11 @@ def link_summary(frames: dict[int, dict], skip: int) -> dict | None:
             "cost_ms": dist(cost),
             "correction_mm": dist(corrections),
             "row_write_mm_max": max((l.get("row_write_mm_max", 0) for l in links), default=0),
+            # A remote player's drawn place against the latest table's (second difference a tick, per frame's max).
+            "remote_jerk_mm": dist([l["remote_jerk_mm_max"] for l in links if "remote_jerk_mm_max" in l]),
+            "remote_raw_jerk_mm": dist([l["remote_raw_jerk_mm_max"] for l in links if "remote_raw_jerk_mm_max" in l]),
+            "remote_ahead": sum(l.get("remote_ahead", 0) for l in links),
+            "remote_held": sum(l.get("remote_held", 0) for l in links),
             "totals": totals, "holds": holds,
             "_age": age,
             "_cost": {n: frames[n]["link"].get("service_ms", 0.0) + frames[n]["link"].get("apply_ms", 0.0)
@@ -237,6 +242,11 @@ def main() -> int:
             c = link["correction_mm"]
             print(f"  correction mm p50 {c['p50']} p95 {c['p95']} p99 {c['p99']} max {c['max']}")
         print(f"  totals {link['totals']}  row-write max mm {link['row_write_mm_max']}")
+        def fmt(d):
+            return f"p50 {d['p50']} p95 {d['p95']} p99 {d['p99']} max {d['max']}" if d else "-"
+        if link.get("remote_jerk_mm"):
+            print(f"  remote jerk mm drawn {fmt(link['remote_jerk_mm'])}  latest table {fmt(link['remote_raw_jerk_mm'])}"
+                  f"  ticks carried {link['remote_ahead']} held {link['remote_held']}")
         print(f"  holds (stream later than 2x its median interval) {link['holds']}")
         causes = {}
         for spike in report["spikes"]:

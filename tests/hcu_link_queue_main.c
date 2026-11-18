@@ -20,7 +20,7 @@ int main(void)
 	n = hcu_link_take_outbound(packet, sizeof packet);
 	assert(n > 0 && packet[3] == HCU_LINK_HELLO);
 	n = hcu_link_take_outbound(packet, sizeof packet);
-	assert(n == HCU_LINK_HEADER_SIZE + 32 && packet[3] == HCU_LINK_CONTROL);
+	assert(n == HCU_LINK_HEADER_SIZE + 36 && packet[3] == HCU_LINK_CONTROL);
 	assert(packet[8] == 0 && packet[9] == 0 && packet[10] == 0 && packet[11] == 20);
 	assert(hcu_link_take_outbound(packet, sizeof packet) == 0);
 	/* A jump (flag 0x2) pressed on tick 21 and released on tick 22, both before a send: the one control that leaves
@@ -32,7 +32,7 @@ int main(void)
 	control.flags = 0x800;
 	hcu_link_queue_control(&control);
 	n = hcu_link_take_outbound(packet, sizeof packet);
-	assert(n == HCU_LINK_HEADER_SIZE + 32 && packet[11] == 22);
+	assert(n == HCU_LINK_HEADER_SIZE + 36 && packet[11] == 22);
 	assert(packet[HCU_LINK_HEADER_SIZE + 7] == 0x08 && packet[HCU_LINK_HEADER_SIZE + 8] == 0x02);
 	/* Once sent, the next control starts clean. */
 	control.tick = 23;

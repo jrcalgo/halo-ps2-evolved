@@ -31,6 +31,7 @@ void unit_network_add_weapon(long unit_index, long weapon_index, short slot);
 void unit_network_forget_weapon(long unit_index, short slot);
 #include "stream/hcu_link.h"
 #include "stream/hcu_online_predict.h"
+#include "stream/hcu_online_interp.h"
 #include "stream/hcu_online_pose.h"
 #include "stream/hcu_snapshot_bank.h"
 
@@ -48,6 +49,8 @@ void hcu_online_set_paused(int paused)
 	s_paused = paused ? 1 : 0;
 }
 
+static uint32_t hcu_online_view_tick(void);
+
 void hcu_online_note_action(struct player_action const *action)
 {
 	if (!hcu_chain_online || !action || s_paused) return;
@@ -62,6 +65,7 @@ void hcu_online_note_action(struct player_action const *action)
 	s_action.weapon = (int8_t)action->desired_weapon_index;
 	s_action.grenade = (int8_t)action->desired_grenade_index;
 	s_action.zoom = (int8_t)action->desired_zoom_level;
+	s_action.view_tick = hcu_online_view_tick();
 	hcu_link_queue_control(&s_action);
 }
 
@@ -158,9 +162,13 @@ static void cost_report(void)
 {
 	int k;
 	if (++s_cost_calls < 150u) return;
-	printf("HALO_PS2_LOCAL online-cost max_us damage=%u loadout=%u sounds=%u aim=%u proxies=%u rest=%u\n",
-		(unsigned)(s_cost_max[0] / 295u), (unsigned)(s_cost_max[1] / 295u), (unsigned)(s_cost_max[2] / 295u),
-		(unsigned)(s_cost_max[3] / 295u), (unsigned)(s_cost_max[4] / 295u), (unsigned)(s_cost_max[5] / 295u));
+	{
+		extern uint32_t hcu_online_echoes_skipped(void);
+		printf("HALO_PS2_LOCAL online-cost max_us damage=%u loadout=%u sounds=%u aim=%u proxies=%u rest=%u echoes=%u\n",
+			(unsigned)(s_cost_max[0] / 295u), (unsigned)(s_cost_max[1] / 295u), (unsigned)(s_cost_max[2] / 295u),
+			(unsigned)(s_cost_max[3] / 295u), (unsigned)(s_cost_max[4] / 295u), (unsigned)(s_cost_max[5] / 295u),
+			(unsigned)hcu_online_echoes_skipped());
+	}
 	for (k = 0; k < COST_PARTS; ++k) s_cost_max[k] = 0;
 	s_cost_calls = 0;
 }
@@ -170,6 +178,89 @@ static void cost_report(void)
 #endif
 
 static void apply_tick_parts(void);
+
+/* Remote players at the render clock (hcu_online_interp.c): what the proxies are placed at and the far copies drawn at.
+ * The local player's row is passed through as it came. */
+static hcu_online_interp s_interp;
+
+/* The companion's tick the other players are drawn at: the companion widens its hit reports' look-back by how far this
+ * is behind it (step 6 of the responsiveness plan). */
+static uint32_t hcu_online_view_tick(void)
+{
+	return s_interp.valid && s_interp.clock > 0.f ? (uint32_t)s_interp.clock : 0u;
+}
+static uint32_t s_interp_serial;
+static long s_interp_time = -1;
+static hcu_link_player_state s_smoothed[HCU_LINK_PLAYERS_MAX];
+static int s_smoothed_count = -1;
+/* the watched remote (the nearest to the local player: the one being looked at and fought) for the jerk counters: its
+ * last two drawn and raw places */
+static struct { uint32_t unit_id; int have; float drawn[2][3], raw[2][3]; } s_watch;
+
+static float second_difference(float now[3], float history[2][3])
+{
+	float dx = now[0] - 2.f * history[1][0] + history[0][0], dy = now[1] - 2.f * history[1][1] + history[0][1],
+		dz = now[2] - 2.f * history[1][2] + history[0][2];
+	return sqrtf(dx * dx + dy * dy + dz * dz);
+}
+
+static const hcu_link_player_state *smooth_players(uint32_t serial, const hcu_link_player_state *players, int count)
+{
+	long now = game_time_get();
+	int i, ticked = 0, watch = -1;
+	float watch_d2 = 0.f;
+	if (count > HCU_LINK_PLAYERS_MAX) count = HCU_LINK_PLAYERS_MAX;
+	for (i = 0; i < count; ++i) {
+		if (!players[i].local) continue;
+		{
+			int j;
+			for (j = 0; j < count; ++j) {
+				float dx = players[j].x - players[i].x, dy = players[j].y - players[i].y, d2 = dx * dx + dy * dy;
+				if (players[j].local || !players[j].alive || players[j].unit_id == 0xffffffffu) continue;
+				if (watch < 0 || d2 < watch_d2) { watch = j; watch_d2 = d2; }
+			}
+		}
+		break;
+	}
+	if (s_interp_time >= 0 && now > s_interp_time) {
+		long ran = now - s_interp_time;
+		hcu_online_interp_advance(&s_interp, (float)(ran > 30 ? 30 : ran));
+		ticked = 1;
+	}
+	s_interp_time = now;
+	if (serial && serial != s_interp_serial) {
+		hcu_online_interp_push(&s_interp, hcu_link_player_tick(), players, count);
+		s_interp_serial = serial;
+	}
+	for (i = 0; i < count; ++i) {
+		hcu_link_player_state *out = &s_smoothed[i];
+		int mode;
+		*out = players[i];
+		if (players[i].local || !players[i].alive) continue;
+		mode = hcu_online_interp_place(&s_interp, players[i].unit_id, &out->x, &out->y, &out->z, &out->yaw);
+		if (ticked && i == watch) {
+			float drawn[3], raw[3];
+			drawn[0] = out->x; drawn[1] = out->y; drawn[2] = out->z;
+			raw[0] = players[i].x; raw[1] = players[i].y; raw[2] = players[i].z;
+			if (s_watch.unit_id != players[i].unit_id || mode == HCU_INTERP_NONE) s_watch.have = 0;
+			s_watch.unit_id = players[i].unit_id;
+			/* a respawn or teleporter is not a jerk */
+			if (s_watch.have >= 1) {
+				float dx = raw[0] - s_watch.raw[1][0], dy = raw[1] - s_watch.raw[1][1];
+				if (dx * dx + dy * dy > HCU_INTERP_TELEPORT * HCU_INTERP_TELEPORT) s_watch.have = 0;
+			}
+			if (s_watch.have >= 2)
+				hcu_link_stats_note_remote(mode, second_difference(drawn, s_watch.drawn), second_difference(raw, s_watch.raw));
+			memcpy(s_watch.drawn[0], s_watch.drawn[1], sizeof s_watch.drawn[0]);
+			memcpy(s_watch.raw[0], s_watch.raw[1], sizeof s_watch.raw[0]);
+			memcpy(s_watch.drawn[1], drawn, sizeof drawn);
+			memcpy(s_watch.raw[1], raw, sizeof raw);
+			if (s_watch.have < 2) s_watch.have++;
+		}
+	}
+	s_smoothed_count = count;
+	return s_smoothed;
+}
 
 static void apply_tick(void)
 {
@@ -199,6 +290,7 @@ static void apply_tick_parts(void)
 	apply_aim();
 	COST_MARK(COST_AIM);
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
+	players = smooth_players(world_serial, players, player_count);
 	apply_proxies(object, players, player_count);
 	COST_MARK(COST_PROXIES);
 	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
@@ -566,14 +658,16 @@ static void proxy_place(long unit_index, const hcu_link_player_state *remote)
 	dy = remote->y - object->object.position.y;
 	dz = remote->z - object->object.position.z;
 	d2 = dx * dx + dy * dy + dz * dz;
+	/* The target is the render clock's place (smooth_players), not the latest table: taken as it is. Far off (a
+	 * respawn, a proxy just made) it is set through the engine, which moves the unit's cluster too. */
 	if (d2 > 4.f) {
 		real_point3d point;
 		point.x = remote->x; point.y = remote->y; point.z = remote->z;
 		object_set_position(unit_index, &point, NULL, NULL);
-	} else if (d2 > 0.0225f) {
-		object->object.position.x += dx * 0.25f;
-		object->object.position.y += dy * 0.25f;
-		object->object.position.z += dz * 0.25f;
+	} else {
+		object->object.position.x = remote->x;
+		object->object.position.y = remote->y;
+		object->object.position.z = remote->z;
 	}
 }
 
@@ -756,6 +850,44 @@ void halo_ps2_remote_sound_loop(long definition_index, long identifier, boolean 
  * cost 1.7 ms a frame (docs/reports/online-responsiveness-baseline-2026-11-18.md). Impulses past the budget are dropped,
  * not kept: a gunshot heard a tick late is wrong, and rows come nearest first. */
 #define REMOTE_SOUNDS_PER_TICK 4
+/* The console's own impulses of the last half second: the host hears the console's rounds strike too and sends the
+ * same sound back a round trip later. A remote impulse of a tag the console played within 3 m that recently is that
+ * echo, and is not played again. */
+#define LOCAL_IMPULSES 16
+#define LOCAL_IMPULSE_TICKS 15
+#define LOCAL_IMPULSE_DISTANCE 3.f
+static struct { long tag, tick; float x, y, z; } s_local_impulses[LOCAL_IMPULSES];
+static unsigned s_local_impulse_next;
+static uint32_t s_echoes_skipped;
+
+void hcu_online_note_local_impulse(long definition_index, real_point3d const *position)
+{
+	unsigned slot;
+	if (!hcu_chain_online || !position) return;
+	slot = s_local_impulse_next++ % LOCAL_IMPULSES;
+	s_local_impulses[slot].tag = definition_index;
+	s_local_impulses[slot].tick = game_time_get();
+	s_local_impulses[slot].x = position->x;
+	s_local_impulses[slot].y = position->y;
+	s_local_impulses[slot].z = position->z;
+}
+
+uint32_t hcu_online_echoes_skipped(void)
+{
+	return s_echoes_skipped;
+}
+
+static int local_echo(long tag, float x, float y, float z, long now)
+{
+	unsigned i;
+	for (i = 0; i < LOCAL_IMPULSES; ++i) {
+		float dx = s_local_impulses[i].x - x, dy = s_local_impulses[i].y - y, dz = s_local_impulses[i].z - z;
+		if (s_local_impulses[i].tag != tag || now - s_local_impulses[i].tick > LOCAL_IMPULSE_TICKS ||
+			now < s_local_impulses[i].tick) continue;
+		if (dx * dx + dy * dy + dz * dz <= LOCAL_IMPULSE_DISTANCE * LOCAL_IMPULSE_DISTANCE) return 1;
+	}
+	return 0;
+}
 #define REMOTE_SOUND_SAME_DISTANCE 2.f
 static struct { uint32_t source; long tag; long last; real_point3d position; uint8_t used, alternate; } s_remote_loops[REMOTE_LOOPS];
 
@@ -798,6 +930,7 @@ static void apply_sounds(void)
 			printf("HALO_PS2_PROBE sound impulse hash=%08x tag=%ld scale=%u at=%.1f,%.1f,%.1f\n", (unsigned)sound.definition,
 				tag, (unsigned)sound.scale, (double)sound.x, (double)sound.y, (double)sound.z);
 			#endif
+			if (tag != NONE && local_echo(tag, sound.x, sound.y, sound.z, now)) { s_echoes_skipped++; continue; }
 			if (tag != NONE) halo_ps2_remote_sound_impulse(tag, &position, (real)sound.scale / 255.f);
 			continue;
 		}
@@ -950,6 +1083,7 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 	const halo_ps2_frame_object *template;
 	uint32_t serial, object_serial;
 	int listed = hcu_link_player_snapshot(&serial, &players);
+	if (s_smoothed_count == listed) players = s_smoothed; /* the far copies at the render clock too */
 	int world_count = hcu_link_world_snapshot(&object_serial, &world_objects);
 	int i;
 	unsigned accepted = 0;
@@ -1151,6 +1285,10 @@ void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
 void hcu_online_service_frame(void)
 {
 	if (!hcu_chain_online) return;
+	{
+		extern void (*halo_ps2_local_impulse_hook)(long definition_index, real_point3d const *position);
+		halo_ps2_local_impulse_hook = hcu_online_note_local_impulse;
+	}
 	hcu_link_net_pump();
 	if (!s_tick_hook) {
 		const uint32_t t0 = online_cycles();

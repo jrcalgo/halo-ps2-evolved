@@ -5,7 +5,7 @@
 
 #include <stdint.h>
 
-#define HCU_LINK_VERSION 2
+#define HCU_LINK_VERSION 3 /* 3: the player table carries the companion's game tick */
 #define HCU_LINK_DATATYPE 0x48u
 #define HCU_LINK_HEADER_SIZE 8
 #define HCU_LINK_PAYLOAD_MAX 4096
@@ -75,6 +75,8 @@ typedef struct hcu_link_control {
 	uint32_t flags;
 	float yaw, pitch, throttle_i, throttle_j, trigger;
 	int8_t weapon, grenade, zoom;
+	/* the companion's game tick the console draws the other players at (its render clock); 0 = not drawing any */
+	uint32_t view_tick;
 } hcu_link_control;
 
 typedef struct hcu_link_self {
@@ -109,6 +111,8 @@ typedef struct hcu_link_world_object {
 /* One complete, authoritative player table. It replaces the prior table only
  * after every record has passed bounds and finite-value checks. */
 int hcu_link_player_snapshot(uint32_t *serial, const hcu_link_player_state **players);
+/* The companion's game tick the latest player table was taken at. */
+uint32_t hcu_link_player_tick(void);
 int hcu_link_world_snapshot(uint32_t *serial, const hcu_link_world_object **objects);
 
 /* A damage effect the Link's player took: damage effect tag by name hash, scale, total damage, world direction and the
@@ -236,6 +240,10 @@ typedef struct hcu_link_stats {
 	uint32_t snaps;             /* corrections that snapped */
 	uint32_t row_writes;        /* local player-table rows seen (no longer written onto the unit) */
 	uint32_t row_write_mm_max;  /* largest distance between that row and the unit */
+	uint32_t remote_ahead;      /* remote-player ticks drawn past the newest place (carried on) */
+	uint32_t remote_held;       /* remote-player ticks held still (no newer place) */
+	uint32_t remote_jerk_mm_max;     /* a remote player's drawn place: largest second difference a tick */
+	uint32_t remote_raw_jerk_mm_max; /* the same for the latest table's place (what was drawn before smoothing) */
 } hcu_link_stats;
 void hcu_link_stats_get(hcu_link_stats *out, int reset_max);
 void hcu_link_stats_note_rx(uint32_t bytes);
@@ -244,6 +252,8 @@ void hcu_link_stats_note_sequence(uint16_t sequence);
 void hcu_link_stats_note_apply(uint32_t cycles);
 void hcu_link_stats_note_correction(float distance, int snapped);
 void hcu_link_stats_note_row_write(float distance);
+/* One console tick of the watched remote player: its HCU_INTERP_* mode and the second differences (world units). */
+void hcu_link_stats_note_remote(int mode, float jerk, float raw_jerk);
 
 /* Feed one decoded H6 packet from the Link. Version other than 2 drops the session
  * back to waiting. Returns 0 on accept, -1 on a bad header version. */

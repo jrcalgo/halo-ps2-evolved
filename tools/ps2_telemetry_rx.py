@@ -42,7 +42,8 @@ TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: 
 LINK_FIELDS = ("frame", "rx_bytes", "packets", "player_tables", "self_packets", "world_tables", "sound_packets",
                "control_tables", "rejected", "seq_skips", "seq_reorders", "send_blocked", "tx_dropped", "tx_replaced",
                "tx_depth_max", "service_cycles", "apply_cycles", "corrections", "correction_mm_sum",
-               "correction_mm_max", "snaps", "row_writes", "row_write_mm_max")
+               "correction_mm_max", "snaps", "row_writes", "row_write_mm_max", "remote_ahead", "remote_held",
+               "remote_jerk_mm_max", "remote_raw_jerk_mm_max")
 SPIKE_PHASES = {1: "work", 2: "present", 3: "outside"}
 COUNTER_FIELDS = ("frame", "objects_drawn", "triangles", "fx_drawn", "effects_selected", "model_misses",
                   "texture_misses", "voices_active", "voices_refused", "disc_bytes", "disc_cycles",

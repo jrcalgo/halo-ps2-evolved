@@ -20,7 +20,7 @@ import urllib.request
 import zlib
 
 DATATYPE = 0x48
-VERSION = 2
+VERSION = 3
 HELLO, LIST, JOIN, CONTROL = 1, 3, 4, 7
 WELCOME, STATUS, GAMES, LOAD, SCORES = 64, 65, 66, 67, 73
 INSTALLED_MAPS = {

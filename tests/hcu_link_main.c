@@ -60,10 +60,10 @@ static int test_version_and_usb(void)
 	int n, type = 0, len = 0, pulled_n, stream_len;
 	const uint8_t *payload = NULL;
 	n = hcu_link_encode_hello(h6, (int)sizeof h6, "ps2", 0);
-	if (n < 8 || h6[2] != 2) return 10;
+	if (n < 8 || h6[2] != HCU_LINK_VERSION) return 10;
 	h6[2] = 1;
 	if (hcu_link_decode(h6, n, &type, &payload, &len, NULL) != -2) return 11;
-	h6[2] = 2;
+	h6[2] = HCU_LINK_VERSION;
 	n = hcu_link_usb_wrap(wrapped, (int)sizeof wrapped, h6, n);
 	if (n < 0) return 12;
 	memcpy(stream, wrapped, (size_t)n);
@@ -90,8 +90,10 @@ static int test_control_and_frame(void)
 	control.weapon = -1;
 	control.grenade = -1;
 	control.zoom = -1;
+	control.view_tick = 0x01020304u;
 	n = hcu_link_encode_control(packet, (int)sizeof packet, &control, 3);
-	if (hcu_link_decode(packet, n, &type, &payload, &len, NULL) != 0 || type != HCU_LINK_CONTROL || len != 32)
+	if (hcu_link_decode(packet, n, &type, &payload, &len, NULL) != 0 || type != HCU_LINK_CONTROL || len != 36 ||
+		payload[32] != 1 || payload[35] != 4)
 		return 20;
 	memset(frame, 0, sizeof frame);
 	frame[4] = 1;
@@ -209,39 +211,40 @@ static int test_scores_and_resume(void)
 
 static int test_authoritative_player_snapshot(void)
 {
-	uint8_t payload[5 + 2 * 36] = {0};
+	uint8_t payload[9 + 2 * 36] = {0};
 	const hcu_link_player_state *players = NULL;
 	uint32_t serial = 0;
 	payload[3] = 1;
 	payload[4] = 2;
-	payload[5] = 0x11;
-	payload[9] = 3; /* alive and local */
-	payload[40] = 1; /* stable player datum ID */
-	payload[41] = 0x22;
-	payload[45] = 1; /* alive remote unit */
-	payload[76] = 2;
-	payload[5 + 36 + 6] = 0xF8; payload[5 + 36 + 7] = 0x00; /* the remote player's armour: red */
+	payload[8] = 90; /* the companion's game tick */
+	payload[9] = 0x11;
+	payload[13] = 3; /* alive and local */
+	payload[44] = 1; /* stable player datum ID */
+	payload[45] = 0x22;
+	payload[49] = 1; /* alive remote unit */
+	payload[80] = 2;
+	payload[9 + 36 + 6] = 0xF8; payload[9 + 36 + 7] = 0x00; /* the remote player's armour: red */
 	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload)) return 50;
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1 ||
 		players[0].unit_id != 0x11000000u || !players[0].local ||
 		players[1].unit_id != 0x22000000u || players[1].local ||
-		players[0].player_id != 1 || players[1].player_id != 2) return 51;
+		players[0].player_id != 1 || players[1].player_id != 2 || hcu_link_player_tick() != 90) return 51;
 	if (players[0].armor_rgb565 != 0 || players[1].armor_rgb565 != 0xF800) return 58;
 	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload - 1)) return 52;
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1) return 53;
 	payload[3] = 2;
-	payload[41] = 0x11; /* duplicate live object ID */
+	payload[45] = 0x11; /* duplicate live object ID */
 	if (hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload)) return 54;
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 1) return 55;
 	payload[3] = 3;
-	payload[41] = payload[42] = payload[43] = payload[44] = 0xff;
-	payload[45] = 0; /* dead: player identity remains, unit is gone */
+	payload[45] = payload[46] = payload[47] = payload[48] = 0xff;
+	payload[49] = 0; /* dead: player identity remains, unit is gone */
 	hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload);
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 3 ||
 		players[1].alive || players[1].player_id != 2) return 57;
 	payload[3] = 4;
-	payload[41] = 0x33; payload[42] = payload[43] = payload[44] = 0;
-	payload[45] = 1; /* respawned as a new unit */
+	payload[45] = 0x33; payload[46] = payload[47] = payload[48] = 0;
+	payload[49] = 1; /* respawned as a new unit */
 	hcu_link_ingest(HCU_LINK_OBJECTS, payload, sizeof payload);
 	if (hcu_link_player_snapshot(&serial, &players) != 2 || serial != 4 ||
 		!players[1].alive || players[1].unit_id != 0x33000000u ||

@@ -3501,6 +3501,10 @@ static void hcu_telemetry_link_details(void)
 	link[HCU_TW_LINK_SNAPS] = now.snaps - before.snaps;
 	link[HCU_TW_LINK_ROW_WRITES] = now.row_writes - before.row_writes;
 	link[HCU_TW_LINK_ROW_WRITE_MM_MAX] = now.row_write_mm_max;
+	link[HCU_TW_LINK_REMOTE_AHEAD] = now.remote_ahead - before.remote_ahead;
+	link[HCU_TW_LINK_REMOTE_HELD] = now.remote_held - before.remote_held;
+	link[HCU_TW_LINK_REMOTE_JERK_MM_MAX] = now.remote_jerk_mm_max;
+	link[HCU_TW_LINK_REMOTE_RAW_JERK_MM_MAX] = now.remote_raw_jerk_mm_max;
 	before = now;
 	hcu_telemetry_link(link, HCU_TW_LINK_FIELDS);
 }
