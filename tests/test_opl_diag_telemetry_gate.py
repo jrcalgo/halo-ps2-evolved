@@ -30,3 +30,17 @@ def test_diagnostic_iso_requires_live_telemetry(tmp_path):
         assert_diagnostic_elves_have_live_telemetry([elf])
     elf.write_bytes(b"ELF HALO_PS2_OPL_DIAG_TELEMETRY ms=0")
     assert_diagnostic_elves_have_live_telemetry([elf])
+
+
+@pytest.mark.parametrize("content", [b"ELF HALO_PS2_TELEMETRY_V1", b"ELF .symtab hcu_telemetry_service"])
+def test_release_iso_rejects_binary_telemetry(tmp_path, content):
+    elf = tmp_path / "BLOODGUL.ELF"
+    elf.write_bytes(content)
+    with pytest.raises(RuntimeError, match="telemetry build"):
+        assert_release_omits_live_telemetry([elf])
+
+
+def test_telemetry_build_satisfies_the_live_telemetry_requirement(tmp_path):
+    elf = tmp_path / "BLOODGUL.ELF"
+    elf.write_bytes(b"ELF HALO_PS2_TELEMETRY_V1")
+    assert_diagnostic_elves_have_live_telemetry([elf])

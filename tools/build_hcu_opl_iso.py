@@ -150,17 +150,24 @@ def _names_in_directory(handle, extent: int, size: int, first_sector_only: bool)
 
 
 LIVE_TELEMETRY_MARKER = b"HALO_PS2_OPL_DIAG_TELEMETRY"
+# Binary UDP telemetry (src/stream/hcu_telemetry.c): its marker string, and its symbol names, which a
+# --strip-debug image still carries, so a sender cannot reach a play disc even if the marker is renamed.
+BINARY_TELEMETRY_MARKERS = (b"HALO_PS2_TELEMETRY_V1", b"hcu_telemetry_service")
+LIVE_TELEMETRY_MARKERS = (LIVE_TELEMETRY_MARKER, *BINARY_TELEMETRY_MARKERS)
 
 
 def elf_has_live_telemetry(path: Path) -> bool:
-    return LIVE_TELEMETRY_MARKER in path.read_bytes()
+    data = path.read_bytes()
+    return any(marker in data for marker in LIVE_TELEMETRY_MARKERS)
 
 
 def assert_release_omits_live_telemetry(elfs: list[Path]) -> None:
-    """The play disc is not a diagnostic session. Live telemetry stays in the OPL diagnostic ISO."""
+    """The play disc is not a diagnostic session. Live telemetry stays in the OPL diagnostic ISO and in
+    telemetry builds."""
     present = [str(path) for path in elfs if elf_has_live_telemetry(path)]
     if present:
-        raise RuntimeError("live telemetry belongs only in an OPL diagnostic ISO: " + ", ".join(present))
+        raise RuntimeError("live telemetry belongs only in an OPL diagnostic ISO or a telemetry build: " +
+                           ", ".join(present))
 
 
 def assert_diagnostic_elves_have_live_telemetry(elfs: list[Path]) -> None:
