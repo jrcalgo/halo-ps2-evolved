@@ -630,3 +630,37 @@ Until E1 to E3 run, treat every transport as unverified on real hardware.
 - Guest main-thread priority.
 - Any OPL issue-tracker report about `ingame_debug` UDP (I read the wiki page
   and fetched upstream files but did not search the issue tracker in depth).
+
+## Implemented design (2026-11-18)
+
+The section 6.1 recommendation is built. Hardware behaviour is still unverified until E3 to E7 run.
+
+- **Wire format and ring:** `src/stream/hcu_telemetry_wire.{c,h}`, plain C11 shared by the guest and the host
+  tests. Datagram header `'TH'`, version, flags, session, seq, ring_dropped; records are FRAME (period, work
+  before present, present sleep, sound feed time and maximum, sender cost, flags), OWNER (16 owners x used,
+  high, failures, resets) and EVENT (boot, map phase as an FNV-1a hash, network, fault, shutdown, cost).
+- **Sender:** `src/stream/hcu_telemetry.{c,h}`, compiled only with `HALO_PS2_TELEMETRY`. One call per
+  gameplay and menu frame brings the guest's network up without the online directory
+  (`hcu_link_net_pump_until_address`) and sends at most two datagrams every 15 frames with `MSG_DONTWAIT`.
+  It times itself and halves the FRAME rate above 1 percent of a frame.
+- **Static address:** a PS2 on a direct cable has no DHCP server, so telemetry builds set
+  `HCU_NET_STATIC_IP` (default 192.168.1.10, receiver 192.168.1.2, UDP 18195). The address is applied with
+  `ps2ip_setconfig` after `ps2ipInit`: `libcglue_inet_addr` returns 0 until `ps2ipInit` installs lwIP into
+  libcglue (`submodules/ps2sdk/ee/libcglue/src/socket.c:377-386`), which is why the first build never got an
+  address.
+- **Memory-card fallback:** when the network has no address, the ring is drained to `mc0:/HALOPS2/TELEM.BIN`
+  at map boundaries and at the hand-off, in the receiver's `--file` framing (u16 length, datagram), capped at
+  256 KiB.
+- **Build and gates:** `tools/hcu_parent_link_probe.py --telemetry [--telemetry-ps2-ip IP|""]
+  [--telemetry-host IP] [--telemetry-port N]` (`WORLD_HCU_TELEMETRY` in `tools/ee-world.mk`). The ISO gate
+  (`tools/build_hcu_opl_iso.py`) refuses the marker `HALO_PS2_TELEMETRY_V1` and the symbol
+  `hcu_telemetry_service` without `--allow-live-telemetry`.
+- **Receiver:** `python3 tools/ps2_telemetry_rx.py [--port 18195] [--out build/telemetry]`, or `--file` for a
+  saved stream or card dump.
+
+**PCSX2 result (2026-11-18, static-address build, DEV9 Sockets):** the menu ELF and the Blood Gulch ELF each
+opened a session. The gameplay session delivered 5,129 consecutive FRAME records with no sequence gaps and
+no ring drops. Median frame period was 33.37 ms (p99 44.2 ms). Sender cost was p99 0.058 ms and maximum
+0.089 ms, against the 0.33 ms budget, so no decimation. This proves the code path in the emulator. It
+does not prove that the guest's stack and OPL's in-game modules coexist on hardware (E4), and it does not
+measure real-console cost (E5).

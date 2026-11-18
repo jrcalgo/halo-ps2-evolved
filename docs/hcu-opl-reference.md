@@ -8,6 +8,14 @@ linked, or required by the Halo runtime. Its separate `reference_submodules`
 entry in `config/dependencies.json` keeps it outside the bundle-backed build
 dependency restore path.
 
+**Working-tree note (2026-11-18).** The `submodules/opl` working tree carries nine uncommitted
+modifications from 2026-11-11 (the `ingame_debug` build with `udptty`, transmit-only `smap-ingame`, and
+`ioptrap`/`KPRTTY`/debug `cdvdman` removed), so "unmodified" describes the pinned commit only. That build
+very probably cannot send UDP, because its in-game TCP/IP stack compiles UDP out
+(`docs/ps2-hardware-telemetry-research-2026-11-18.md`, section 1.1). Live telemetry no longer depends on OPL:
+`--telemetry` builds send binary UDP over the game's own network stack (`src/stream/hcu_telemetry.c`,
+receiver `tools/ps2_telemetry_rx.py`) and run under a release OPL.
+
 The pinned OPL source documents support for USB mass storage, SMB shares, and
 expansion-port HDDs in `submodules/opl/README.md`. It gives `mass:` as the USB
 device identifier for app ELF paths (`README.md`, APPS section). The OPL SMB
