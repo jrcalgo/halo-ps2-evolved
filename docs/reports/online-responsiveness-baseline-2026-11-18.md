@@ -96,3 +96,33 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
 - **Why the delay is 4 ticks:** remotes are drawn one 10 Hz interval (3 ticks) plus one tick of jitter behind the newest table, about 133 ms.
 
 **Step 5 (datagram pose stream): not built, by its own condition.** The plan made it conditional on head-of-line stalls showing up after steps 2 and 3. Every run here had 0 sequence gaps, 0 reorders and 0 blocked sends. Stream holds were 0 apart from one late table in one run. Loopback cannot show wire loss, though, so this has to be judged again on a real network with `tools/online_scenario.py` before UDP is ruled out for good.
+
+## Pass criteria checked in the scenario (2026-11-18, after the release build)
+
+**Step 2: inter-arrival p99 within 5 ms of the send period.** The console's telemetry sees an arrival only at its next 33 ms frame, so its 133 ms p95 is quantisation. Measured where packets reach the console's network adapter instead (PCSX2's DEV9 log, deliveries under 1 ms apart grouped as one send):
+
+| Run | Snapshot deliveries | p50 | p95 | p99 | max |
+|---|---|---|---|---|---|
+| baseline-5 (before `TCP_NODELAY`) | 1,437 | 100.2 ms | 301.1 ms | 302.2 ms | 820.6 ms |
+| step2-1 (`TCP_NODELAY`) | 2,431 | 100.1 ms | 100.8 ms | **101.4 ms** | 118.1 ms |
+| step346-3 (steps 3, 4, 6) | 2,535 | 99.9 ms | 100.6 ms | **101.1 ms** | 200.0 ms |
+
+- **Step 2 passes:** p99 is 101 ms against the 100 ms period.
+- **What Nagle was doing:** before `TCP_NODELAY`, every third send waited for the world packet and arrived 300 ms after the previous one. That is the "every 300 ms" stutter. Loopback did show it, which the earlier note doubted.
+
+**Step 1: jumps and jumps in position.**
+- **Jumps:** all 28 jump presses of the strafe-jump phase reached the companion as jump controls (step346-3, `HALO_PS2_LINK_LOG_CONTROL` against `pad.jsonl`).
+- **Position:** the only remaining link-made movement of the local unit is the self correction: p50 0, p95 9 mm, max 126 mm, 0 snaps.
+
+**Step 4: one rocket a shot.** With patch 0024 the companion left the console's own projectiles out 14 times in aim-after and sent none. With `HALO_PS2_LINK_KEEP_OWN_PROJECTILES` (the old behaviour) it sent them 6 times within the nearest set, each of which the console drew a second time.
+
+**Step 6: hits judged on the server.** The target is a still split-screen player on the host (`HALO_NETWORK_TEST_SPLIT`). The host gives the console's player a sniper rifle (`HALO_NETWORK_TEST_GIVE_WEAPON`) and places the targets (`HALO_NETWORK_TEST_TARGET`). The console's test aim (telemetry builds, L2) fires at where it draws the target.
+- **split4-before:** the console spawned 10 wu from a host player and killed it: shields to 0, health 0.65, then a kill. The server logged 2 client hits dealt, 0 refused.
+- **split5-after:** with the target placed 12 wu away, the round took its shields to 0 and health to 0.65 on the server. The server logged 1 hit dealt, 0 refused, and the shields recharged.
+- **No hit was refused**, with or without the look-back.
+- **The before/after hit rate was not measured to a conclusion:**
+  - split4's two runs had different spawns.
+  - split5-before was stopped by the system for low memory.
+  - In split5, the host's own player, placed 24 wu along −x, died every 14 s, probably inside terrain.
+  - The look-back matters only for a moving target, and this target stood still.
+- **A further limit:** the companion is only a client, and the host undoes inventory changes it makes. That is why the weapon is given on the host.
