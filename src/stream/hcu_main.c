@@ -21,6 +21,7 @@
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY
 #include "stream/hcu_opl_diag_telemetry.h"
 #endif
+#include "stream/hcu_telemetry.h"
 #include "halo_ps2_cache.h"
 #include "halo_ps2_bitmap_frame.h"
 #include "ps2_step8_memory_owners.h"
@@ -416,6 +417,7 @@ static void hcu_chain_to_gameplay(void)
 		online_flag, link_host, link_port, players_text, resume_text[0] ? resume_text + 1 : "");
 	fflush(stdout);
 	hcu_boot_diag_stage(HCU_BOOT_HANDOFF, 0);
+	hcu_telemetry_flush();
 	hcu_link_net_stop();
 	hcu_iop_handoff_reset();
 	hcu_boot_diag_note("chain ELF exec", 0, 0, 0);
@@ -644,6 +646,7 @@ static void hcu_report_owner_telemetry(const char *phase)
 	int i;
 	if (!hcu_owner_telemetry_snapshot(&s_owner_telemetry, &rep))
 		return;
+	hcu_telemetry_owner(&rep);
 	printf("HALO_PS2_LOCAL owner-telemetry phase=%s partition=%s backing_cap=%u "
 		"backing_used=%u backing_high=%u backing_failures=%u backing_resets=%u "
 		"gs_cap=%u gs_used=%u gs_high=%u gs_failures=%u gs_resets=%u "
@@ -1375,6 +1378,7 @@ static void hcu_c3_spu_feed(void *context, const hcu_sound_request *request)
 #endif
 	s_spu_cycles += t0;
 	if (t0 > s_spu_max_cycles) s_spu_max_cycles = t0;
+	hcu_telemetry_spu(t0);
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY
 	hcu_opl_diag_telemetry_tick(s_spu_now_ms);
 #endif
@@ -1454,6 +1458,7 @@ static void hcu_map_boundary_report(void *context, const char *phase,
 		printf("HALO_PS2_FAIL c3-bitmap map-released owner-unbind-failed cycle=%u\n", cycle);
 #endif
 	printf("HALO_PS2_LOCAL m2-cycle-boundary phase=%s cycle=%u\n", phase, cycle);
+	hcu_telemetry_phase(phase, cycle);
 	hcu_report_owner_telemetry(phase);
 	/* C3:replace begin */
 #if defined(HCU_C3_FRAME_SNAPSHOT)
@@ -3454,6 +3459,7 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 void hcu_c3_render_tick(int tick)
 {
 	hcu_online_service_frame();
+	hcu_telemetry_service();
 	hcu_debug_render_t0 = timer_cycles();
 	hcu_render_layout layout;
 	bsp_viewport vp;
@@ -3631,6 +3637,7 @@ void hcu_c3_render_tick(int tick)
 		video_present(&s_hcu_video);
 		s_gov_present_cycles = timer_cycles() - present_begin;
 		hcu_debug_present_cycles += s_gov_present_cycles;
+		hcu_telemetry_frame(s_c3r.frames, hcu_debug_render_t0, present_begin, s_gov_present_cycles);
 	}
 	#if HCU_C3_TIMING_ENABLED
 	c3_present_t1 = timer_cycles();
@@ -5032,6 +5039,7 @@ int main(int argc, char **argv)
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY
 	hcu_opl_diag_telemetry_init();
 #endif
+	hcu_telemetry_init();
 	if (!file_set_default_root(HALO_HCU_ASSET_ROOT)) {
 		printf("[err] invalid asset root %s\n", HALO_HCU_ASSET_ROOT);
 		physical_memory_free();

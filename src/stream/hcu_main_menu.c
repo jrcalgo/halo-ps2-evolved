@@ -4,6 +4,7 @@
 #endif
 #include "stream/hcu_main_menu.h"
 #include "stream/hcu_map_table.h"
+#include "stream/hcu_telemetry.h"
 #include "stream/hcu_online_menu.h"
 #include "stream/hcu_menu_pages.h"
 #include "stream/hcu_menu_gametypes.h"
@@ -2520,6 +2521,7 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY && defined(__mips__)
 		hcu_opl_diag_telemetry_tick(menu_elapsed_ms());
 #endif
+		hcu_telemetry_service();
 		video_present(video); ++frame;
 		if (frame == 1) {
 			hcu_boot_diag_stage(HCU_BOOT_MENU, 0);
