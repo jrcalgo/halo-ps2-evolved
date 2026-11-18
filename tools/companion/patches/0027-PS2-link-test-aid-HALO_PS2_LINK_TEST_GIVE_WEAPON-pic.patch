@@ -1,0 +1,44 @@
+From 966e3f60243c936a0ce470854850c9fdd5ce7aba Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 16:39:58 -0500
+Subject: [PATCH] PS2 link test aid: HALO_PS2_LINK_TEST_GIVE_WEAPON picks the
+ given weapon, given again after a respawn
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 05a6ad2b..79e2dddd 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -844,10 +844,14 @@ static void test_spawn_projectile(struct player_datum *player)
+ 
+ /* A test (HALO_PS2_LINK_TEST_GIVE_AT=<game seconds>): the console's player takes a weapon lying about that it does not
+  * hold, through the engine's own inventory, so the loadout the console is sent gains one the console has to make. */
++/* HALO_PS2_LINK_TEST_GIVE_WEAPON=<part of a tag name> picks which (a sniper rifle for a hit test), given again to each
++ * new unit after a respawn. */
+ static void test_give_weapon(struct player_datum *player)
+ {
+-	static int done;
++	static long given_unit = NONE;
+ 	const char *at = getenv("HALO_PS2_LINK_TEST_GIVE_AT");
++	const char *want = getenv("HALO_PS2_LINK_TEST_GIVE_WEAPON");
++	int done = player->unit_index != NONE && player->unit_index == given_unit;
+ 	struct object_iterator weapons;
+ 	struct unit_datum *unit;
+ 	if (done || !at || player->unit_index == NONE || game_time_get() < (long)(atof(at) * 30.0)) return;
+@@ -870,7 +874,8 @@ static void test_give_weapon(struct player_datum *player)
+ 			if (unit->unit.weapon_object_indices[slot] != NONE &&
+ 				object_get(unit->unit.weapon_object_indices[slot])->definition_index == weapon->definition_index) held = 1;
+ 		if (held) continue;
+-		done = 1;
++		if (want && !strstr(tag_get_name(weapon->definition_index), want)) continue;
++		given_unit = player->unit_index;
+ 		platform_log("ps2 link test: console player takes %s: %s", tag_get_name(weapon->definition_index),
+ 			unit_add_weapon_to_inventory(player->unit_index, weapons.index, TRUE) ? "ok" : "refused");
+ 		return;
+-- 
+2.43.0
+

@@ -1,0 +1,106 @@
+From 1f5ac4b39b229fb8c7fe7914e42a45e9ad974885 Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 16:26:31 -0500
+Subject: [PATCH] PS2 link test aids: count own projectiles left out, keep them
+ (before), no view lag (before), log hits
+
+HALO_PS2_LINK_TEST_PROJECTILE logs the console's own projectiles left out (or, with
+HALO_PS2_LINK_KEEP_OWN_PROJECTILES, the ones near the console that were sent).
+HALO_PS2_LINK_NO_VIEW_LAG turns the hit look-back off. HALO_NETWORK_LOG_HITS makes the
+host log dealt and refused client hits every 30 s to stdout.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/network_damage.c | 11 ++++++++++-
+ port/linux/game/ps2_link_host.c  | 19 ++++++++++++++-----
+ 2 files changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/port/linux/game/network_damage.c b/port/linux/game/network_damage.c
+index 9b101b15..ddce2b0d 100644
+--- a/port/linux/game/network_damage.c
++++ b/port/linux/game/network_damage.c
+@@ -70,6 +70,7 @@ being hit looks and feels like on the clients).
+ #include "mcc_grenades.h"
+ 
+ #include <math.h>
++#include <stdlib.h>
+ 
+ /* damage.c's */
+ void damage_replay_player_effect(long player_index, struct damage_data *damage, real total_damage);
+@@ -2602,11 +2603,19 @@ static void distributed_log_reports(
+ 	static long logged_rejected;
+ 	static long logged_hand;
+ 
++	/* port: HALO_NETWORK_LOG_HITS (a test) logs every period with any report, to stdout too */
+ 	if (game_time_get() % REPORT_LOG_TICKS != 0 ||
+-		(damage_rejected_reports == logged_rejected && damage_hand_reports == logged_hand))
++		(damage_rejected_reports == logged_rejected && damage_hand_reports == logged_hand &&
++		 !(getenv("HALO_NETWORK_LOG_HITS") && damage_dealt_reports != logged_dealt)))
+ 	{
+ 		return;
+ 	}
++	if (getenv("HALO_NETWORK_LOG_HITS")) {
++		extern void platform_log(const char *format, ...);
++		platform_log("damage: clients' hits in the last %d seconds: %ld dealt, %ld refused",
++			REPORT_LOG_TICKS / TICKS_PER_SECOND, damage_dealt_reports - logged_dealt,
++			damage_rejected_reports - logged_rejected);
++	}
+ 	error(_error_silent, "damage: clients' hits in the last %d seconds: %ld dealt, %ld refused, "
+ 		"%ld seen only from a hand its client said (network.fire_origins)",
+ 		REPORT_LOG_TICKS / TICKS_PER_SECOND, damage_dealt_reports - logged_dealt,
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 7b62f505..05a6ad2b 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -683,7 +683,8 @@ static void send_world_objects(void)
+ 	struct object_datum *object;
+ 	struct object_datum *self = NULL;
+ 	long index, self_player = NONE, self_unit = NONE;
+-	int count = 0, pick_count = 0, at = 5, i;
++	int count = 0, pick_count = 0, at = 5, i, own_left_out = 0, own_sent = 0;
++	static int keep_own = -1;
+ 	if (!game_engine_running()) return;
+ 	if (s_world_wait < PS2_WORLD_SEND_PERIOD) return;
+ 	s_world_wait = 0.f;
+@@ -714,10 +715,16 @@ static void send_world_objects(void)
+ 		if (object->object.parent_object_index != NONE) continue;
+ 		/* The console fires its own rounds and draws them itself: a copy from here would be a second one, a round trip
+ 		 * behind. */
++		if (keep_own < 0) keep_own = getenv("HALO_PS2_LINK_KEEP_OWN_PROJECTILES") ? 1 : 0; /* a test: as before */
+ 		if (object->object.type == _object_type_projectile &&
+ 			((self_player != NONE && object->object.owner_player_index == self_player) ||
+-			 (self_unit != NONE && object->object.owner_object_index == self_unit)))
+-			continue;
++			 (self_unit != NONE && object->object.owner_object_index == self_unit))) {
++			if (!keep_own) {
++				own_left_out++;
++				continue;
++			}
++			own_sent++;
++		}
+ 		dx = self ? object->object.position.x - self->object.position.x : 0.f;
+ 		dy = self ? object->object.position.y - self->object.position.y : 0.f;
+ 		dz = self ? object->object.position.z - self->object.position.z : 0.f;
+@@ -741,8 +748,9 @@ static void send_world_objects(void)
+ 			struct object_datum *candidate = object_try_and_get(picks[p].index);
+ 			if (candidate && candidate->object.type == _object_type_projectile) projectiles++;
+ 		}
+-		if (projectiles && logged++ < 12)
+-			platform_log("ps2 link test: %d projectile(s) among the %d nearest sent", projectiles, pick_count);
++		if ((projectiles || own_left_out) && logged++ < 400)
++			platform_log("ps2 link test: %d projectile(s) among the %d nearest sent, console's own: %d left out, %d near",
++				projectiles, pick_count, own_left_out, own_sent);
+ 	}
+ 	put_u32(payload, ++s_object_world_serial);
+ 	for (i = 0; i < pick_count && count < PS2_WORLD_OBJECTS_MAX; ++i) {
+@@ -1355,6 +1363,7 @@ long ps2_link_host_view_lag_ticks(void)
+ {
+ 	long lag;
+ 	if (!s_active || !s_have_control || !s_console_view_tick || !ps2_link_io_connected()) return 0;
++	if (getenv("HALO_PS2_LINK_NO_VIEW_LAG")) return 0; /* a test: hit reports as before (the "before" of a hit test) */
+ 	lag = game_time_get() - (long)s_console_view_tick;
+ 	return lag < 0 ? 0 : lag > 60 ? 60 : lag;
+ }
+-- 
+2.43.0
+
