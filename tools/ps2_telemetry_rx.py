@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import json
+import re
 import socket
 import struct
 import sys
@@ -28,7 +29,7 @@ CYCLES_PER_MS = CLOCK_HZ / 1000.0
 WRAP = 1 << 32
 HEADER = struct.Struct("<2sBBIII")
 RECORD_HEAD = struct.Struct("<BBI")
-VERSION = 1
+VERSIONS = (1, 2)
 REORDER_WINDOW = 8
 
 FRAME_FIELDS = ("frame", "period", "work", "present", "spu", "spu_max", "sender", "flags")
@@ -36,8 +37,30 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "render_chunks", "render_texture", "decoded_asset_residency", "gs_window", "gs_texture",
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
-EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost"}
-TYPE_NAMES = {1: "frame", 2: "owner", 3: "event"}
+EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context"}
+SPIKE_PHASES = {1: "work", 2: "present", 3: "outside"}
+COUNTER_FIELDS = ("frame", "objects_drawn", "triangles", "fx_drawn", "effects_selected", "model_misses",
+                  "texture_misses", "voices_active", "voices_refused", "disc_bytes", "disc_cycles",
+                  "snap_objects", "snap_effects", "snap_decals", "snap_fx_requests", "snap_particle_roots",
+                  "snap_fx_dropped")
+CONTEXT_FIELDS = ("frame", "flags", "vitals", "map")
+
+
+def _probe_fields() -> tuple[str, ...]:
+    """hcu_c3_frame_probe's u32 fields in order, read from the header the guest compiled against."""
+    text = (ROOT / "src/stream/hcu_c3_phase_probe.h").read_text()
+    body = text[text.index("typedef struct hcu_c3_frame_probe {"):text.index("} hcu_c3_frame_probe;")]
+    names: list[str] = []
+    for match in re.finditer(r"uint32_t ([^;]+);", body):
+        for item in match.group(1).split(","):
+            item = item.strip()
+            array = re.match(r"(\w+)\[(\d+)\]", item)
+            names.extend(f"{array.group(1)}{i}" for i in range(int(array.group(2)))) if array else names.append(item)
+    return tuple(names)
+
+
+PROBE_FIELDS = _probe_fields()
 
 
 def fnv1a(text: str) -> int:
@@ -62,7 +85,7 @@ def parse_datagram(data: bytes) -> tuple[dict, list[tuple[int, int, tuple[int, .
     magic, version, flags, session, seq, dropped = HEADER.unpack_from(data)
     if magic != b"TH":
         raise DecodeError("bad magic")
-    if version != VERSION:
+    if version not in VERSIONS:
         raise DecodeError(f"unsupported version {version}")
     records = []
     at = HEADER.size
@@ -88,6 +111,7 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
         if "flags" in out:
             out["decimation"] = 1 << (out["flags"] & 0xFF)
             out["net_up"] = bool(out["flags"] & 0x100)
+            out["spike"] = bool(out["flags"] & 0x200)
         return out
     if kind == 2:
         rows = [payload[i:i + len(OWNER_FIELDS)] for i in range(0, len(payload), len(OWNER_FIELDS))]
@@ -98,7 +122,29 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
         if code == 2:
             out["phase"] = PHASES.get(a, f"{a:08x}")
             out["cycle"] = b
+        if code == 7:
+            out["frame"] = a
+            out["grew"] = SPIKE_PHASES.get(b >> 24, f"phase-{b >> 24}")
+            out["excess_ms"] = (b & 0xFFFFFF) / 16.0
         return out
+    if kind == 4:
+        out = dict(zip(PROBE_FIELDS, payload))
+        for key in [k for k in out if k.endswith("_cycles") or re.fullmatch(r"view_cycles\d", k)]:
+            out[key.replace("_cycles", "") + "_ms"] = round(out.pop(key) / CYCLES_PER_MS, 3)
+        return {"probe": out, "frame": out.get("frame")}
+    if kind == 5:
+        out = dict(zip(COUNTER_FIELDS, payload))
+        if "disc_cycles" in out:
+            out["disc_ms"] = round(out.pop("disc_cycles") / CYCLES_PER_MS, 3)
+        return out
+    if kind == 6 and len(payload) >= 4:
+        _frame, flags, vitals, map_hash = payload[:4]
+        return {"frame": _frame, "firing": bool(flags & 1), "zoom": ((flags >> 1) & 7) - 1 if flags & 0xE else None,
+                "vehicle": bool(flags & 0x10), "alive": bool(flags & 0x20), "unit_trigger": bool(flags & 0x40),
+                "zoom_button": bool(flags & 0x80), "views": (flags >> 8) & 0xF,
+                "players": (flags >> 16) & 0xFF, "local_players": flags >> 24,
+                "body": round((vitals & 0xFF) / 255, 3), "shield": round(((vitals >> 8) & 0xFF) / 255, 3),
+                "ammo": (vitals >> 16) & 0xFF, "map": f"{map_hash:08x}"}
     return {"payload": list(payload)}
 
 

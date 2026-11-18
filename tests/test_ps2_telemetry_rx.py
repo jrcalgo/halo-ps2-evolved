@@ -2,6 +2,7 @@
 stream mode): two sessions, a Count wrap, and injected loss, duplication and reordering."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import tempfile
@@ -93,3 +94,42 @@ def test_garbage_is_noted_and_skipped():
 def test_map_phase_hash_decodes_to_its_name():
     assert rx.PHASES[rx.fnv1a("map-loaded")] == "map-loaded"
     assert rx.record_object(3, (2, rx.fnv1a("map-released"), 7))["phase"] == "map-released"
+
+
+def test_v2_detail_records_decode():
+    probe = [0] * len(rx.PROBE_FIELDS)
+    probe[rx.PROBE_FIELDS.index("frame")] = 77
+    probe[rx.PROBE_FIELDS.index("build_cycles")] = int(12.5 * rx.CYCLES_PER_MS)
+    decoded = rx.record_object(4, tuple(probe))
+    assert decoded["frame"] == 77 and decoded["probe"]["build_ms"] == 12.5
+    counters = list(range(len(rx.COUNTER_FIELDS)))
+    counters[rx.COUNTER_FIELDS.index("disc_cycles")] = int(2 * rx.CYCLES_PER_MS)
+    decoded = rx.record_object(5, tuple(counters))
+    assert decoded["objects_drawn"] == 1 and decoded["disc_ms"] == 2.0
+    flags = 1 | (2 << 1) | 0x10 | 0x20 | (1 << 8) | (9 << 16) | (1 << 24)
+    decoded = rx.record_object(6, (77, flags, 255 | 128 << 8 | 2 << 16 | 2 << 24, 0xABCD))
+    assert decoded["firing"] and decoded["zoom"] == 1 and decoded["vehicle"] and decoded["alive"]
+    assert (decoded["views"], decoded["players"], decoded["local_players"]) == (1, 9, 1)
+    assert decoded["body"] == 1.0 and decoded["ammo"] == 2 and decoded["map"] == "0000abcd"
+    assert rx.record_object(6, (1, 0, 0, 0))["zoom"] is None
+    spike = rx.record_object(3, (7, 1234, (3 << 24) | 40))
+    assert (spike["event"], spike["frame"], spike["grew"], spike["excess_ms"]) == ("spike", 1234, "outside", 2.5)
+
+
+def test_report_attributes_a_spike_to_the_phase_that_grew(tmp_path):
+    import ps2_telemetry_report as report
+    lines = []
+    for n in range(1, 201):
+        slow = n == 150
+        lines.append({"type": "frame", "frame": n, "period_ms": 45.0 if slow else 33.3, "work_ms": 19.0,
+                      "present_ms": 4.0, "spu_ms": 0.1, "sender_ms": 0.0})
+        lines.append({"type": "probe", "frame": n, "probe": {"frame": n, "build_ms": 15.0,
+                      "publication_ms": 1.0, "view_hud_ms": 2.0}})
+        lines.append({"type": "context", "frame": n, "firing": slow, "players": 2})
+    path = tmp_path / "s.jsonl"
+    path.write_text("\n".join(json.dumps(line) for line in lines))
+    result = report.summarise(report.load(path), skip=60)
+    assert result["frames"] == 140 and result["late_over_34_5ms"] == 1
+    [spike] = result["spikes"]
+    assert spike["frame"] == 150 and spike["coarse"][0][1] == "outside"
+    assert spike["grew"][0][1] == "sim" and spike["context"]["firing"] is True
