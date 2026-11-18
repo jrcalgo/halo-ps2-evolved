@@ -1,0 +1,52 @@
+# Online responsiveness: baseline (2026-11-18)
+
+Step 0 of the online responsiveness plan (measure first; see `reports/PS2 OpenCE proxy responsiveness.md` for the
+diagnosis this checks). Every later step is compared against these numbers.
+
+## How it was measured
+
+`tools/online_scenario.py --iso <telemetry ISO> --name baseline-5` (run `/home/ai/.cache/ps2-telemetry-runs/baseline-5`).
+
+Everything ran on one PC:
+- an OpenCE v44 host on Blood Gulch slayer;
+- a second OpenCE client playing the engine's scripted `bot:7` input (it walks and strafes in circles, jumps and fires), which is the remote player;
+- the console's companion, with `HALO_PS2_LINK_STATS` and `HALO_PS2_LINK_DIRECT_ONLY`;
+- PCSX2 with the frame limiter on, using DEV9 Sockets.
+
+The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cache/HALO_PS2_telemetry_pcsx2.iso`. The static-IP build cannot reach a link server that is not its gateway through PCSX2's network. The pad script ran three phases of about 65 s each: run, strafe and jump, then fire.
+
+**Limits:**
+- PCSX2 is not the console, and the link is loopback, so this measures the protocol's schedule and the console's processing cost, not wire behaviour.
+- Nagle and delayed-ACK stalls cannot show on loopback.
+- Real hardware on a LAN has to be measured separately.
+
+## Results (6,142 frames, 205 s, 29.9 FPS)
+
+| Stream | Interval p50 | p95 | p99 | max |
+|---|---|---|---|---|
+| Player table (OBJECTS) | 100 ms | 133 ms | 134 ms | 190 ms |
+| Self (the console's own pose and health) | 100 ms | 134 ms | 134 ms | 178 ms |
+| World objects | 300 ms | 334 ms | 335 ms | 378 ms |
+
+- **Send schedule:** confirmed. Players and self go every 100 ms, the world list every 300 ms, as the report says. The p95 of 133 ms is one console frame of quantisation.
+- **Integrity:** no loss or reordering. There were 0 H6 sequence skips, 0 reorders, 0 refused tables, 0 blocked or dropped sends, and 0 holds. The companion reported 0 buffer-full drops and 0 incoming-queue drops.
+- **Bandwidth:** about 81 kbit/s to the console, and about 9 KB/s from the companion.
+- **Local correction (the "yank"):** happens on every self packet (10 per second).
+  - The player-table row written onto the unit moves it up to 202 mm.
+  - The blend after that moves it a median 10 mm, p95 42 mm, p99 58 mm, max 71 mm.
+  - There were 0 snaps.
+- **Link processing cost on the console** (socket pump plus the online tick):
+  - median 0.1 ms per frame;
+  - p95 1.8 ms and p99 2.1 ms on frames where tables arrive;
+  - max 8.0 ms (11.3 ms in the earlier run, baseline-4).
+- **Console controls at the companion:** in play, the newest control is a median 35 ms old, which is one console frame. The applied tick advances 30 per second.
+  - In the 9 seconds after the join, controls stopped for up to 4.4 s and the dead-man zeroed the input.
+  - That is the join hand-off, not play.
+- **Long frames:** 147 frames ran over 34.5 ms and 40 over 36 ms. Every one of the 40 is local work (39) or unclear (1); none is link cost. The worst, 100–140 ms in baseline-4, are object drawing plus disc reads during firing and explosions.
+
+## What this settles for the plan
+
+1. **The "flooding stalls the console" comment is real in cost terms.** Parsing a table already costs about 2 ms at p99. Sending every tick at today's cost would put about 2 ms on most frames and fail the step 3 gate (under 1.0 ms p99). So step 3 has to reduce the parse and apply cost first, or send by distance tiers.
+2. **The yank is two corrections.** The row write is up to 20 cm and the blend up to 7 cm, ten times a second. Step 1's pass line is a running correction median under 20 mm with the row write gone.
+3. **Network trouble and local hitches are now separated.** The hitches in this run are all local (disc and object drawing). No stream ever held.
+4. **Nagle cannot be judged here.** Step 2 (`TCP_NODELAY`) needs a run with the console on a real network, either PCSX2 against a companion on another machine or the console itself, to show an effect.
