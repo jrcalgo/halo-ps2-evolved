@@ -1,0 +1,119 @@
+From c94f7a3388bcc8b78def42066f6e86bc4d4b804d Mon Sep 17 00:00:00 2001
+From: jrcalgo <95605366+jrcalgo@users.noreply.github.com>
+Date: Wed, 18 Nov 2026 13:40:57 -0500
+Subject: [PATCH] PS2 link: SELF carries the pose the control's ticks left, not
+ the pose at send time
+
+At the start of each frame's control (before the new control replaces the applied tick),
+if the last frame ran ticks, the console unit's pose is kept with that control's tick;
+send_self sends the pair, so the console compares its own history at that tick with
+that tick's result rather than a pose from a frame that ran no tick.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ port/linux/game/ps2_link_host.c | 62 +++++++++++++++++++++++++++++++--
+ 1 file changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/port/linux/game/ps2_link_host.c b/port/linux/game/ps2_link_host.c
+index 6d033e82..3ab98418 100644
+--- a/port/linux/game/ps2_link_host.c
++++ b/port/linux/game/ps2_link_host.c
+@@ -877,6 +877,53 @@ static void send_loadout(struct player_datum *player)
+ 	ps2_link_io_send(PS2_LOADOUT, payload, (int)sizeof payload);
+ }
+ 
++/* The console's unit pose as the ticks that used its control left it: send_self pairs this with that control's tick,
++ * so the console compares like with like (the pose at send time could follow a frame that ran no tick). Taken at the
++ * start of the next frame's control (ps2_link_host_after_control), when game_time_get_elapsed() still counts the
++ * ticks the last frame ran with the control applied then. */
++static struct {
++	int valid;
++	long unit;
++	unsigned tick;
++	float x, y, z, vx, vy, vz;
++} s_self_pose;
++
++static struct object_datum *self_carrier(struct object_datum *unit)
++{
++	struct object_datum *parent = unit->object.parent_object_index == NONE ?
++		NULL : object_try_and_get(unit->object.parent_object_index);
++	return parent && parent->object.type == _object_type_vehicle ? parent : unit;
++}
++
++static void pair_self_pose(void)
++{
++	struct player_datum *player;
++	struct object_datum *unit, *carrier;
++	long index;
++	if (!player_data || s_control_applied_tick == 0xffffffffu || game_time_get_elapsed() <= 0)
++		return;
++	for (index = data_next_index(player_data, NONE); index != NONE; index = data_next_index(player_data, index)) {
++		player = player_try_and_get(index);
++		if (!player || player->quit_out_of_game || player->local_player_index < 0) continue;
++		unit = player->unit_index == NONE ? NULL : object_try_and_get(player->unit_index);
++		if (!unit) {
++			s_self_pose.valid = 0;
++			return;
++		}
++		carrier = self_carrier(unit);
++		s_self_pose.valid = 1;
++		s_self_pose.unit = player->unit_index;
++		s_self_pose.tick = s_control_applied_tick;
++		s_self_pose.x = carrier->object.position.x;
++		s_self_pose.y = carrier->object.position.y;
++		s_self_pose.z = carrier->object.position.z;
++		s_self_pose.vx = carrier->object.translational_velocity.i;
++		s_self_pose.vy = carrier->object.translational_velocity.j;
++		s_self_pose.vz = carrier->object.translational_velocity.k;
++		return;
++	}
++}
++
+ static void send_self(void)
+ {
+ 	unsigned char payload[45];
+@@ -895,14 +942,23 @@ static void send_self(void)
+ 		if (unit) {
+ 			struct object_datum *parent = unit->object.parent_object_index == NONE ?
+ 				NULL : object_try_and_get(unit->object.parent_object_index);
++			int paired = s_self_pose.valid && s_self_pose.unit == player->unit_index;
+ 			payload[4] = unit->object.body_vitality > 0.f &&
+ 				!(unit->object.damage_flags & (1u << _object_dead_bit)) ? 1 : 0;
+ 			if (parent && parent->object.type == _object_type_vehicle)
+ 				payload[4] |= 2;
+ 			/* A seated unit's own position is the seat's, relative to its vehicle (near the map's origin): the console
+ 			 * takes the vehicle's place and speed, as it has no vehicle of its own to carry the unit. */
+-			{
+-				struct object_datum *carrier = parent && parent->object.type == _object_type_vehicle ? parent : unit;
++			if (paired) {
++				put_u32(payload, s_self_pose.tick);
++				put_f32(payload + 5, s_self_pose.x);
++				put_f32(payload + 9, s_self_pose.y);
++				put_f32(payload + 13, s_self_pose.z);
++				put_f32(payload + 17, s_self_pose.vx);
++				put_f32(payload + 21, s_self_pose.vy);
++				put_f32(payload + 25, s_self_pose.vz);
++			} else {
++				struct object_datum *carrier = self_carrier(unit);
+ 				put_f32(payload + 5, carrier->object.position.x);
+ 				put_f32(payload + 9, carrier->object.position.y);
+ 				put_f32(payload + 13, carrier->object.position.z);
+@@ -1186,6 +1242,7 @@ static void begin_join(struct ps2_row *row)
+ 	s_resumed = 0;
+ 	s_have_control = 0;
+ 	s_control_applied_tick = 0xffffffffu;
++	s_self_pose.valid = 0;
+ 	s_join_sent = 0;
+ 	s_player_added = 0;
+ 	s_team_set = 0;
+@@ -1263,6 +1320,7 @@ void ps2_link_host_after_control(void)
+ 	struct player_control *control;
+ 	if (!s_active || !s_have_control || !game_in_progress())
+ 		return;
++	pair_self_pose();
+ 	control = player_control_get(0);
+ 	if (!ps2_link_io_connected() || s_control_age > 0.2f) {
+ 		s_stats_deadman_ticks++;
+-- 
+2.43.0
+
