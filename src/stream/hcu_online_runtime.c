@@ -81,6 +81,17 @@ static struct object_datum *local_object(void)
  * and so the camera where the unit was (a respawn, a teleporter or a vehicle left the console's view standing still while
  * its unit was elsewhere), so a jump goes through the engine's own move; the small corrections of a walking unit stay plain
  * writes, as the engine's physics moves a unit between ticks. */
+static uint32_t online_cycles(void)
+{
+#if defined(_EE)
+	uint32_t c;
+	__asm__ volatile("mfc0 %0, $9" : "=r"(c));
+	return c;
+#else
+	return 0u;
+#endif
+}
+
 static void place_local(struct object_datum *object, float x, float y, float z)
 {
 	float dx = x - object->object.position.x, dy = y - object->object.position.y, dz = z - object->object.position.z;
@@ -155,6 +166,11 @@ static void apply_tick(void)
 		for (i = 0; i < player_count; ++i) {
 			if (!players[i].local) continue;
 			if (players[i].alive) {
+				{
+					float dx = players[i].x - object->object.position.x, dy = players[i].y - object->object.position.y,
+						dz = players[i].z - object->object.position.z;
+					hcu_link_stats_note_row_write(sqrtf(dx * dx + dy * dy + dz * dz));
+				}
 				place_local(object, players[i].x, players[i].y, players[i].z);
 				object->object.body_vitality = players[i].health;
 				object->object.shield_vitality = players[i].shields;
@@ -248,7 +264,15 @@ static void apply_tick(void)
 		}
 		return;
 	}
-	hcu_online_body_correct(&s_body, &self);
+	{
+		const uint32_t serial_before = s_body.last_serial;
+		const float bx = s_body.x, by = s_body.y, bz = s_body.z;
+		const int snapped = hcu_online_body_correct(&s_body, &self);
+		if (s_body.last_serial != serial_before && !self.in_vehicle) {
+			const float dx = s_body.x - bx, dy = s_body.y - by, dz = s_body.z - bz;
+			hcu_link_stats_note_correction(sqrtf(dx * dx + dy * dy + dz * dz), snapped);
+		}
+	}
 	if (!object) return;
 	place_local(object, s_body.x, s_body.y, s_body.z);
 	object->object.translational_velocity.i = s_body.vx;
@@ -261,9 +285,12 @@ static void apply_tick(void)
 
 void hcu_online_after_objects(void)
 {
+	uint32_t t0;
 	if (!hcu_chain_online) return;
 	s_tick_hook = 1;
+	t0 = online_cycles();
 	apply_tick();
+	hcu_link_stats_note_apply(online_cycles() - t0);
 }
 
 static unsigned s_remote_count;
@@ -1039,7 +1066,11 @@ void hcu_online_service_frame(void)
 {
 	if (!hcu_chain_online) return;
 	hcu_link_net_pump();
-	if (!s_tick_hook) apply_tick();
+	if (!s_tick_hook) {
+		const uint32_t t0 = online_cycles();
+		apply_tick();
+		hcu_link_stats_note_apply(online_cycles() - t0);
+	}
 	s_tick_hook = 0;
 	lock_local_damage();
 	hcu_link_net_pump();

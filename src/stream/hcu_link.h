@@ -212,6 +212,39 @@ int hcu_link_score_pose(int index, float *x, float *y, float *z);
 void hcu_link_set_resume(const char *token);
 const char *hcu_link_resume(void);
 
+/* Link counters for telemetry (cumulative since reset; the *_max fields hold the largest value since the last
+ * hcu_link_stats_get with reset_max). Counted in every build: they cost a few adds per packet. */
+typedef struct hcu_link_stats {
+	uint32_t rx_bytes;          /* bytes received from the socket */
+	uint32_t packets;           /* H6 packets decoded */
+	uint32_t player_tables;     /* OBJECTS tables accepted (a new serial) */
+	uint32_t self_packets;      /* SELF/FRAME packets accepted */
+	uint32_t world_tables;      /* WORLD_OBJECTS tables accepted */
+	uint32_t sound_packets;
+	uint32_t control_tables;    /* PLAYER_CONTROL tables */
+	uint32_t rejected;          /* player/world tables refused (old serial, bad length, non-finite) */
+	uint32_t seq_skips;         /* H6 sequence numbers never seen (the companion's dropped sends) */
+	uint32_t seq_reorders;      /* H6 sequence numbers older than the newest seen */
+	uint32_t send_blocked;      /* sends that would block */
+	uint32_t tx_dropped;        /* outbound packets refused by the full queue */
+	uint32_t tx_replaced;       /* unsent controls overwritten by a newer one */
+	uint32_t tx_depth_max;      /* outbound queue depth */
+	uint32_t apply_cycles;      /* EE cycles in the online tick (correction, proxies, remotes) */
+	uint32_t corrections;       /* local-body corrections applied (new SELF serial) */
+	uint32_t correction_mm_sum;
+	uint32_t correction_mm_max;
+	uint32_t snaps;             /* corrections that snapped */
+	uint32_t row_writes;        /* local player-table row written onto the unit */
+	uint32_t row_write_mm_max;
+} hcu_link_stats;
+void hcu_link_stats_get(hcu_link_stats *out, int reset_max);
+void hcu_link_stats_note_rx(uint32_t bytes);
+void hcu_link_stats_note_send_blocked(void);
+void hcu_link_stats_note_sequence(uint16_t sequence);
+void hcu_link_stats_note_apply(uint32_t cycles);
+void hcu_link_stats_note_correction(float distance, int snapped);
+void hcu_link_stats_note_row_write(float distance);
+
 /* Feed one decoded H6 packet from the Link. Version other than 2 drops the session
  * back to waiting. Returns 0 on accept, -1 on a bad header version. */
 int hcu_link_ingest(int type, const uint8_t *payload, int len);

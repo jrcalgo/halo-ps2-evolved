@@ -56,6 +56,62 @@ static uint16_t s_tx_seq;
 static uint8_t s_out[8][HCU_LINK_PACKET_MAX];
 static int s_out_len[8];
 static int s_out_head, s_out_tail, s_out_count;
+static hcu_link_stats s_stats;
+static uint16_t s_rx_seq;
+static int s_rx_seq_valid;
+
+void hcu_link_stats_get(hcu_link_stats *out, int reset_max)
+{
+	if (out) *out = s_stats;
+	if (reset_max) {
+		s_stats.tx_depth_max = 0;
+		s_stats.correction_mm_max = 0;
+		s_stats.row_write_mm_max = 0;
+	}
+}
+
+void hcu_link_stats_note_rx(uint32_t bytes) { s_stats.rx_bytes += bytes; }
+void hcu_link_stats_note_send_blocked(void) { s_stats.send_blocked++; }
+void hcu_link_stats_note_apply(uint32_t cycles) { s_stats.apply_cycles += cycles; }
+
+void hcu_link_stats_note_sequence(uint16_t sequence)
+{
+	uint16_t ahead;
+	if (!s_rx_seq_valid) {
+		s_rx_seq = sequence;
+		s_rx_seq_valid = 1;
+		return;
+	}
+	ahead = (uint16_t)(sequence - s_rx_seq);
+	if (ahead == 0u || ahead >= 0x8000u) {
+		s_stats.seq_reorders++;      /* a repeat or an older packet */
+		return;
+	}
+	if (ahead < 0x1000u) s_stats.seq_skips += ahead - 1u; /* a larger jump is the companion restarting */
+	s_rx_seq = sequence;
+}
+
+static uint32_t to_mm(float distance)
+{
+	float mm = distance * 1000.f;
+	return !(mm > 0.f) ? 0u : mm > 4.0e9f ? 4000000000u : (uint32_t)mm;
+}
+
+void hcu_link_stats_note_correction(float distance, int snapped)
+{
+	uint32_t mm = to_mm(distance);
+	s_stats.corrections++;
+	s_stats.correction_mm_sum += mm;
+	if (mm > s_stats.correction_mm_max) s_stats.correction_mm_max = mm;
+	if (snapped) s_stats.snaps++;
+}
+
+void hcu_link_stats_note_row_write(float distance)
+{
+	uint32_t mm = to_mm(distance);
+	s_stats.row_writes++;
+	if (mm > s_stats.row_write_mm_max) s_stats.row_write_mm_max = mm;
+}
 
 static uint16_t rd_u16(const uint8_t *p)
 {
@@ -217,11 +273,15 @@ int hcu_link_usb_pull(uint8_t *buf, int *len, uint8_t *h6, int h6_cap)
 
 static int queue_packet(const uint8_t *packet, int len)
 {
-	if (s_out_count >= 8 || len <= 0 || len > HCU_LINK_PACKET_MAX) return -1;
+	if (s_out_count >= 8 || len <= 0 || len > HCU_LINK_PACKET_MAX) {
+		if (s_out_count >= 8) s_stats.tx_dropped++;
+		return -1;
+	}
 	memcpy(s_out[s_out_tail], packet, (size_t)len);
 	s_out_len[s_out_tail] = len;
 	s_out_tail = (s_out_tail + 1) & 7;
 	s_out_count++;
+	if ((uint32_t)s_out_count > s_stats.tx_depth_max) s_stats.tx_depth_max = (uint32_t)s_out_count;
 	s_tx_seq++;
 	return 0;
 }
@@ -516,6 +576,7 @@ void hcu_link_reset(void)
 {
 	char resume[sizeof s_resume];
 	memcpy(resume, s_resume, sizeof resume);
+	s_rx_seq_valid = 0; /* a new connection numbers its packets afresh; the counters stay cumulative */
 	s_state = HCU_LINK_IDLE;
 	s_status[0] = '\0';
 	s_game_count = 0;
@@ -865,6 +926,7 @@ static int ingest_players(const uint8_t *payload, int len)
 
 int hcu_link_ingest(int type, const uint8_t *payload, int len)
 {
+	s_stats.packets++;
 	if (s_state == HCU_LINK_IDLE) s_state = HCU_LINK_WAITING;
 	if (type == HCU_LINK_WELCOME) {
 		s_state = HCU_LINK_CONNECTED;
@@ -905,6 +967,7 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 				self.serial = s_self.serial + 1u;
 			s_self = self;
 			s_self_valid = 1;
+			s_stats.self_packets++;
 		}
 	} else if (type == HCU_LINK_SELF) {
 		hcu_link_self self;
@@ -912,6 +975,7 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 			self.serial = s_self.serial + 1u;
 			s_self = self;
 			s_self_valid = 1;
+			s_stats.self_packets++;
 		}
 	} else if (type == HCU_LINK_ENDED) {
 		s_load_pending = 0;
@@ -922,9 +986,11 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 		if (parse_scores(payload, len) != 0 && len == 1)
 			s_lobby = (payload[0] & 4) != 0 && (payload[0] & 2) == 0;
 	} else if (type == HCU_LINK_OBJECTS) {
-		(void)ingest_players(payload, len);
+		if (ingest_players(payload, len) == 0) s_stats.player_tables++;
+		else s_stats.rejected++;
 	} else if (type == HCU_LINK_WORLD_OBJECTS) {
-		(void)ingest_world_objects(payload, len);
+		if (ingest_world_objects(payload, len) == 0) s_stats.world_tables++;
+		else s_stats.rejected++;
 	} else if (type == HCU_LINK_LOADOUT) {
 		hcu_link_loadout l;
 		if (hcu_link_parse_loadout(payload, len, &l) == 0 &&
@@ -936,6 +1002,7 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 			memcpy(s_controls, rows, (size_t)n * sizeof rows[0]);
 			s_control_count = n;
 			++s_control_serial;
+			s_stats.control_tables++;
 		}
 	} else if (type == HCU_LINK_AIM) {
 		float level;
@@ -943,6 +1010,7 @@ int hcu_link_ingest(int type, const uint8_t *payload, int len)
 	} else if (type == HCU_LINK_SOUND) {
 		hcu_link_sound rows[48];
 		int n = hcu_link_parse_sound(payload, len, rows, 48), i;
+		s_stats.sound_packets++;
 		for (i = 0; i < n; ++i) {
 			if (s_sound_count == HCU_LINK_SOUND_QUEUE) {
 				s_sound_head = (s_sound_head + 1u) % HCU_LINK_SOUND_QUEUE;
@@ -1019,6 +1087,7 @@ void hcu_link_queue_control(const hcu_link_control *c)
 			n = hcu_link_encode(s_out[tail], HCU_LINK_PACKET_MAX,
 				HCU_LINK_CONTROL, payload, 32, seq);
 			if (n > 0) s_out_len[tail] = n;
+			s_stats.tx_replaced++;
 			return;
 		}
 	}

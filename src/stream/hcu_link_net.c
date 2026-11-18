@@ -212,15 +212,20 @@ static void service_io(void)
 			s_tx_off += n;
 			continue;
 		}
-		if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) break;
+		if (n < 0 && (errno == EWOULDBLOCK || errno == EAGAIN)) {
+			hcu_link_stats_note_send_blocked();
+			break;
+		}
 		fail("THE DIRECTORY CLOSED THE LINK");
 		return;
 	}
 	if (s_fd < 0) return;
 	if (socket_ready(0) > 0 && s_rx_len < (int)sizeof s_rx) {
 		n = lwip_recv(s_fd, s_rx + s_rx_len, sizeof s_rx - (size_t)s_rx_len, MSG_DONTWAIT);
-		if (n > 0) s_rx_len += n;
-		else if (n == 0 || (errno != EWOULDBLOCK && errno != EAGAIN)) {
+		if (n > 0) {
+			s_rx_len += n;
+			hcu_link_stats_note_rx((uint32_t)n);
+		} else if (n == 0 || (errno != EWOULDBLOCK && errno != EAGAIN)) {
 			fail("THE DIRECTORY CLOSED THE LINK");
 			return;
 		}
@@ -229,13 +234,17 @@ static void service_io(void)
 	for (reads = 0; reads < 8; ++reads) {
 		uint8_t packet[HCU_LINK_PACKET_MAX];
 		int type = 0, len = 0;
+		uint16_t sequence = 0;
 		const uint8_t *payload = NULL;
 		n = hcu_link_usb_pull(s_rx, &s_rx_len, packet, (int)sizeof packet);
 		if (n == 0) break;
 		if (n < 0) continue;
-		n = hcu_link_decode(packet, n, &type, &payload, &len, NULL);
+		n = hcu_link_decode(packet, n, &type, &payload, &len, &sequence);
 		if (n == -2) link_version_mismatch();
-		else if (n == 0) hcu_link_ingest(type, payload, len);
+		else if (n == 0) {
+			hcu_link_stats_note_sequence(sequence);
+			hcu_link_ingest(type, payload, len);
+		}
 	}
 }
 
