@@ -146,7 +146,42 @@ static void apply_sounds(void);
 static void apply_aim(void);
 static void apply_proxies(struct object_datum *local, const hcu_link_player_state *players, int player_count);
 
+/* Telemetry builds: the largest EE cycles of each part of apply_tick over 150 calls, printed to the log (the LINK
+ * record carries only the total). */
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+enum { COST_DAMAGE, COST_LOADOUT, COST_SOUNDS, COST_AIM, COST_PROXIES, COST_REST, COST_PARTS };
+static uint32_t s_cost_max[COST_PARTS], s_cost_at;
+static unsigned s_cost_calls;
+#define COST_MARK(part) do { uint32_t now_ = online_cycles(); if (now_ - s_cost_at > s_cost_max[part]) \
+	s_cost_max[part] = now_ - s_cost_at; s_cost_at = now_; } while (0)
+static void cost_report(void)
+{
+	int k;
+	if (++s_cost_calls < 150u) return;
+	printf("HALO_PS2_LOCAL online-cost max_us damage=%u loadout=%u sounds=%u aim=%u proxies=%u rest=%u\n",
+		(unsigned)(s_cost_max[0] / 295u), (unsigned)(s_cost_max[1] / 295u), (unsigned)(s_cost_max[2] / 295u),
+		(unsigned)(s_cost_max[3] / 295u), (unsigned)(s_cost_max[4] / 295u), (unsigned)(s_cost_max[5] / 295u));
+	for (k = 0; k < COST_PARTS; ++k) s_cost_max[k] = 0;
+	s_cost_calls = 0;
+}
+#else
+#define COST_MARK(part) ((void)0)
+#define cost_report() ((void)0)
+#endif
+
+static void apply_tick_parts(void);
+
 static void apply_tick(void)
+{
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	s_cost_at = online_cycles();
+#endif
+	apply_tick_parts();
+	COST_MARK(COST_REST);
+	cost_report();
+}
+
+static void apply_tick_parts(void)
 {
 	struct object_datum *object;
 	hcu_link_self self;
@@ -156,11 +191,16 @@ static void apply_tick(void)
 	if (!hcu_chain_online) return;
 	object = local_object();
 	apply_damage();
+	COST_MARK(COST_DAMAGE);
 	apply_loadout();
+	COST_MARK(COST_LOADOUT);
 	apply_sounds();
+	COST_MARK(COST_SOUNDS);
 	apply_aim();
+	COST_MARK(COST_AIM);
 	player_count = hcu_link_player_snapshot(&world_serial, &players);
 	apply_proxies(object, players, player_count);
+	COST_MARK(COST_PROXIES);
 	if (object && TEST_FLAG(object->object.damage_flags, _object_dead_bit)) object = NULL; /* a corpse is left alone until the engine respawns the player */
 	if (object && world_serial && world_serial != s_local_world_serial) {
 		for (i = 0; i < player_count; ++i) {
@@ -334,16 +374,34 @@ static unsigned s_world_probe_rows;
  * indicators the HUD lights). */
 static uint32_t s_damage_seen;
 
+/* Cached (a full scan hashed every damage tag's name: 0.5 ms a hit); made again when the first damage tag changes. */
 static long damage_tag_by_hash(unsigned long hash)
 {
+	enum { CACHE = 16 };
+	static unsigned long cache_hash[CACHE];
+	static long cache_tag[CACHE];
+	static int cache_count, cache_next;
+	static long cache_for_first = -1;
+	static char const *cache_for_name;
 	struct hcu_tag_iterator it;
-	long tag;
+	long tag, found = NONE;
+	int i;
 	tag_iterator_new(&it, 'jpt!');
-	for (tag = tag_iterator_next(&it); tag != NONE; tag = tag_iterator_next(&it)) {
-		char const *name = tag_get_name(tag);
-		if (name && name_hash(name) == hash) return tag;
+	tag = tag_iterator_next(&it);
+	if (tag != cache_for_first || (tag != NONE && tag_get_name(tag) != cache_for_name)) {
+		cache_count = cache_next = 0;
+		cache_for_first = tag;
+		cache_for_name = tag != NONE ? tag_get_name(tag) : (char const *)0;
 	}
-	return NONE;
+	for (i = 0; i < cache_count; ++i)
+		if (cache_hash[i] == hash) return cache_tag[i];
+	for (; tag != NONE; tag = tag_iterator_next(&it)) {
+		char const *name = tag_get_name(tag);
+		if (name && name_hash(name) == hash) { found = tag; break; }
+	}
+	i = cache_count < CACHE ? cache_count++ : cache_next++ % CACHE;
+	cache_hash[i] = hash; cache_tag[i] = found;
+	return found;
 }
 
 static void apply_damage(void)
@@ -694,7 +752,11 @@ void halo_ps2_remote_sound_loop(long definition_index, long identifier, boolean 
 	real_point3d const *position, real fade_time);
 #define REMOTE_LOOPS 16
 #define REMOTE_LOOP_EXPIRY_TICKS 20
-#define REMOTE_SOUNDS_PER_TICK 12
+/* Starting a sound costs ~150 us of EE (its BSP location, then the sound engine): 12 a tick while the console fired
+ * cost 1.7 ms a frame (docs/reports/online-responsiveness-baseline-2026-11-18.md). Impulses past the budget are dropped,
+ * not kept: a gunshot heard a tick late is wrong, and rows come nearest first. */
+#define REMOTE_SOUNDS_PER_TICK 4
+#define REMOTE_SOUND_SAME_DISTANCE 2.f
 static struct { uint32_t source; long tag; long last; real_point3d position; uint8_t used, alternate; } s_remote_loops[REMOTE_LOOPS];
 
 static void remote_loop_stop(int slot, real fade)
@@ -708,15 +770,29 @@ static void apply_sounds(void)
 {
 	hcu_link_sound sound;
 	long now = game_time_get();
-	int played = 0, i;
+	int played = 0, i, started_count = 0;
+	struct { uint32_t hash; float x, y, z; } started[REMOTE_SOUNDS_PER_TICK];
 	for (i = 0; i < REMOTE_LOOPS; ++i)
 		if (s_remote_loops[i].used && now - s_remote_loops[i].last > REMOTE_LOOP_EXPIRY_TICKS) remote_loop_stop(i, 0.f);
-	while (played < REMOTE_SOUNDS_PER_TICK && hcu_link_take_sound(&sound)) {
+	while (hcu_link_take_sound(&sound)) {
 		real_point3d position;
 		long tag;
+		int over = played >= REMOTE_SOUNDS_PER_TICK;
 		position.x = sound.x; position.y = sound.y; position.z = sound.z;
-		++played;
 		if (sound.kind == HCU_LINK_SOUND_IMPULSE) {
+			int same = 0;
+			if (over) continue;
+			/* Many rounds striking one wall in a tick sound as one: the same sound within 2 m plays once. */
+			for (i = 0; i < started_count; ++i) {
+				float dx = started[i].x - sound.x, dy = started[i].y - sound.y, dz = started[i].z - sound.z;
+				if (started[i].hash == sound.definition &&
+					dx * dx + dy * dy + dz * dz < REMOTE_SOUND_SAME_DISTANCE * REMOTE_SOUND_SAME_DISTANCE) { same = 1; break; }
+			}
+			if (same) continue;
+			++played;
+			started[started_count].hash = sound.definition;
+			started[started_count].x = sound.x; started[started_count].y = sound.y; started[started_count].z = sound.z;
+			++started_count;
 			tag = sound_tag_by_hash(sound.definition, 0);
 			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
 			printf("HALO_PS2_PROBE sound impulse hash=%08x tag=%ld scale=%u at=%.1f,%.1f,%.1f\n", (unsigned)sound.definition,
@@ -735,6 +811,13 @@ static void apply_sounds(void)
 				if (slot >= 0) remote_loop_stop(slot, sound.fade);
 				continue;
 			}
+			/* Past the budget a playing loop is only kept alive (its place is moved by the next refresh); a new one waits
+			 * for the host's next refresh. */
+			if (over) {
+				if (slot >= 0) s_remote_loops[slot].last = now;
+				continue;
+			}
+			++played;
 			tag = sound_tag_by_hash(sound.definition, 1);
 			#if defined(HCU_ONLINE_WORLD_PROBE) && HCU_ONLINE_WORLD_PROBE
 			if (slot < 0) printf("HALO_PS2_PROBE sound loop hash=%08x tag=%ld source=%u\n", (unsigned)sound.definition, tag,
