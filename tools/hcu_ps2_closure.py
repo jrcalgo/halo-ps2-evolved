@@ -680,7 +680,9 @@ def main() -> None:
                        "halo_ps2_online_respawn_gate", "halo_ps2_online_quiet_death",
                        "object_placement_data_new", "object_new", "object_delete", "unit_control",
                        "unit_add_weapon_to_inventory", "unit_kill_no_statistics",
-                       "unit_set_actively_controlled"))
+                       "unit_set_actively_controlled",
+                       # telemetry context (src/stream/hcu_telemetry_ce.c, telemetry builds only)
+                       "player_control_get", "local_player_count", "object_get_and_verify_type", "player_data"))
             if args.production_runtime_guest:
                 roots.extend(PRODUCTION_BITMAP_ROOTS)
                 # The parent fills chain-load state before entering CE. A

@@ -143,7 +143,8 @@ ifeq ($(WORLD_HCU_OPL_DIAG_TELEMETRY),1)
 EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_opl_diag_telemetry.o
 endif
 ifeq ($(WORLD_HCU_TELEMETRY),1)
-EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_telemetry.o $(WORLD_OUTPUT)/stream/hcu_telemetry_wire.o
+EE_OBJS += $(WORLD_OUTPUT)/stream/hcu_telemetry.o $(WORLD_OUTPUT)/stream/hcu_telemetry_wire.o \
+	$(WORLD_OUTPUT)/stream/hcu_telemetry_ce.o
 endif
 EE_OBJS += $(WORLD_OUTPUT)/render/hud_effect.o
 WORLD_FILEXIO := 1
@@ -363,6 +364,19 @@ $(WORLD_OUTPUT)/stream/hcu_telemetry.o: src/stream/hcu_telemetry.c src/stream/hc
 $(WORLD_OUTPUT)/stream/hcu_telemetry_wire.o: src/stream/hcu_telemetry_wire.c src/stream/hcu_telemetry_wire.h
 	@mkdir -p $(@D)
 	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc -c $< -o $@
+
+$(WORLD_OUTPUT)/stream/hcu_telemetry_ce.o: src/stream/hcu_telemetry_ce.c src/stream/hcu_telemetry_wire.h
+	@mkdir -p $(@D)
+	$(EE_CC) $(EE_CFLAGS) $(EE_INCS) -Isrc \
+		-fms-extensions -fshort-wchar \
+		-I$(HCU_ROOT)/port/ps2/include -I$(HCU_ROOT)/source \
+		-I$(HCU_ROOT)/source/cseries -I$(HCU_ROOT)/source/memory \
+		-I$(HCU_ROOT)/source/math -I$(HCU_ROOT)/source/game \
+		-I$(HCU_ROOT)/source/objects -I$(HCU_ROOT)/source/tag_files \
+		-I$(HCU_ROOT)/port/include \
+		-DHALO_PS2=1 \
+		-include $(HCU_ROOT)/port/ps2/include/halo_ps2_prefix.h \
+		-c $< -o $@
 
 $(WORLD_OUTPUT)/stream/hcu_load_trace.o: src/stream/hcu_load_trace.c
 	@mkdir -p $(@D)
@@ -682,7 +696,8 @@ endif
 ifeq ($(HCU_C3_PERF_PROBE),1)
 EE_CFLAGS += -DHALO_PS2_C3_PERF_PROBE=1
 endif
-ifeq ($(HCU_C3_PHASE_PROBE),1)
+# Telemetry builds carry the phase probe: its per-phase cycles are the PROBE record (src/stream/hcu_telemetry.c).
+ifneq ($(filter 1,$(HCU_C3_PHASE_PROBE) $(WORLD_HCU_TELEMETRY)),)
 EE_CFLAGS += -DHALO_PS2_C3_PHASE_PROBE=1
 endif
 ifeq ($(HCU_C3_BITMAP_DEFER_PROBE),1)

@@ -22,6 +22,7 @@
 #include "stream/hcu_opl_diag_telemetry.h"
 #endif
 #include "stream/hcu_telemetry.h"
+#include "stream/hcu_telemetry_wire.h"
 #include "halo_ps2_cache.h"
 #include "halo_ps2_bitmap_frame.h"
 #include "ps2_step8_memory_owners.h"
@@ -793,11 +794,17 @@ static int hcu_c2_read_at(const hcu_c2_file *file, uint32_t offset,
 	void *destination, uint32_t size)
 {
 	unsigned long got = 0;
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	const uint32_t telemetry_t0 = timer_cycles();
+#endif
 	if (file->token < 0 || (unsigned long)offset > file->size ||
 		(unsigned long)size > file->size - offset) return 0;
 	if (hcu_file_bridge_seek(file->token, (long)offset, 0) != (long)offset)
 		return 0;
 	if (!hcu_file_bridge_read(file->token, destination, size, &got)) return 0;
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	hcu_telemetry_disc((uint32_t)got, timer_cycles() - telemetry_t0);
+#endif
 	return got == size;
 }
 
@@ -3456,11 +3463,98 @@ static int hcu_c3_fail_print_due(unsigned site)
 }
 
 static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (vsync wait) */
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+/* Per-frame telemetry details (src/stream/hcu_telemetry.c): work counts and what the player was doing. */
+uint32_t hcu_telemetry_ce_flags(void);
+unsigned hcu_input_bridge_telemetry_latch(void);
+static uint32_t s_telemetry_snapshot[6], s_telemetry_vitals, s_telemetry_views;
+
+static void hcu_telemetry_note_snapshot(const halo_ps2_frame_snapshot *snapshot)
+{
+	memset(s_telemetry_snapshot, 0, sizeof s_telemetry_snapshot);
+	s_telemetry_vitals = 0;
+	s_telemetry_views = 0;
+	if (!snapshot) return;
+	s_telemetry_snapshot[0] = snapshot->object_count;
+	s_telemetry_snapshot[1] = snapshot->effect_count;
+	s_telemetry_snapshot[2] = snapshot->decal_count;
+	s_telemetry_snapshot[3] = snapshot->fx_request_count;
+	s_telemetry_snapshot[4] = snapshot->fx_particle_system_roots;
+	s_telemetry_snapshot[5] = snapshot->fx_dropped;
+	s_telemetry_views = snapshot->view_count;
+	if (snapshot->view_count) {
+		const float *hud = snapshot->views[0].hud_values;
+		uint32_t i, bytes[4];
+		for (i = 0; i < 4u; ++i) {
+			float v = i < 2u ? hud[i] * 255.0f : hud[i];
+			bytes[i] = v <= 0.0f ? 0u : v >= 255.0f ? 255u : (uint32_t)v;
+		}
+		s_telemetry_vitals = bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24;
+	}
+}
+
+static void hcu_telemetry_frame_details(void)
+{
+	static uint32_t refused_before, map_hash;
+	static const char *map_name;
+	uint32_t counters[HCU_TW_COUNTER_FIELDS], context[HCU_TW_CONTEXT_FIELDS];
+	memset(counters, 0, sizeof counters);
+	memset(context, 0, sizeof context);
+#if defined(HCU_C3_OBJECTS)
+	{
+		static hcu_render_objects_counters before;
+		hcu_render_objects_counters now;
+		hcu_render_objects_totals(&now);
+		counters[HCU_TW_COUNTER_OBJECTS_DRAWN] = now.objects_drawn - before.objects_drawn;
+		counters[HCU_TW_COUNTER_TRIANGLES] = now.triangles - before.triangles;
+		counters[HCU_TW_COUNTER_FX_DRAWN] = now.fx_drawn - before.fx_drawn;
+		counters[HCU_TW_COUNTER_EFFECTS_SELECTED] = now.effects_selected - before.effects_selected;
+		counters[HCU_TW_COUNTER_MODEL_MISSES] = now.model_misses - before.model_misses;
+		counters[HCU_TW_COUNTER_TEXTURE_MISSES] = now.texture_misses - before.texture_misses;
+		before = now;
+	}
+#endif
+	if (hcu_spu_ready()) {
+		hcu_spu_stats spu;
+		uint32_t refused;
+		hcu_spu_get_stats(&spu);
+		refused = spu.stolen + spu.dropped_busy;
+		counters[HCU_TW_COUNTER_VOICES_ACTIVE] = spu.voices_active;
+		counters[HCU_TW_COUNTER_VOICES_REFUSED] = refused - refused_before;
+		refused_before = refused;
+	}
+	counters[HCU_TW_COUNTER_SNAP_OBJECTS] = s_telemetry_snapshot[0];
+	counters[HCU_TW_COUNTER_SNAP_EFFECTS] = s_telemetry_snapshot[1];
+	counters[HCU_TW_COUNTER_SNAP_DECALS] = s_telemetry_snapshot[2];
+	counters[HCU_TW_COUNTER_SNAP_FX_REQUESTS] = s_telemetry_snapshot[3];
+	counters[HCU_TW_COUNTER_SNAP_PARTICLE_ROOTS] = s_telemetry_snapshot[4];
+	counters[HCU_TW_COUNTER_SNAP_FX_DROPPED] = s_telemetry_snapshot[5];
+	hcu_telemetry_counters(counters, HCU_TW_COUNTER_FIELDS);
+	if (map_name != s_partition_name) {
+		const char *name = s_partition_name;
+		map_name = s_partition_name;
+		map_hash = 2166136261u;
+		while (name && *name) map_hash = (map_hash ^ (uint8_t)*name++) * 16777619u;
+	}
+	{
+		const unsigned pad = hcu_input_bridge_telemetry_latch();
+		context[HCU_TW_CONTEXT_FLAGS] = hcu_telemetry_ce_flags() | ((s_telemetry_views & 0xFu) << 8) |
+			((pad & 1u) ? 1u : 0u) | ((pad & 2u) ? 1u << 7 : 0u);
+	}
+	context[HCU_TW_CONTEXT_VITALS] = s_telemetry_vitals;
+	context[HCU_TW_CONTEXT_MAP] = map_hash;
+	hcu_telemetry_context(context, HCU_TW_CONTEXT_FIELDS);
+}
+#else
+#define hcu_telemetry_note_snapshot(snapshot) ((void)0)
+#define hcu_telemetry_frame_details() ((void)0)
+#endif
 void hcu_c3_render_tick(int tick)
 {
 	hcu_online_service_frame();
 	hcu_telemetry_service();
 	hcu_debug_render_t0 = timer_cycles();
+	hcu_telemetry_frame_begin();
 	hcu_render_layout layout;
 	bsp_viewport vp;
 	camera_t cam;
@@ -3544,6 +3638,7 @@ void hcu_c3_render_tick(int tick)
 #endif
 	/* C3:objects begin */
 	frame_snapshot = hcu_c3_objects_frame_begin();
+	hcu_telemetry_note_snapshot(frame_snapshot);
 	/* C3:objects end */
 	/* C3:views begin */
 	/* Reuse the snapshot held by the object frame pin. This admits changed
@@ -3798,8 +3893,10 @@ void hcu_c3_render_tick(int tick)
 		}
 #endif
 		hcu_c3_frame_probe_publish(&frame_probe);
+		hcu_telemetry_probe(&frame_probe, (uint32_t)sizeof frame_probe);
 	}
 	#endif
+	hcu_telemetry_frame_details();
 	#if HCU_C3_TIMING_ENABLED
 	c3_submit_t1 = timer_cycles();
 #if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
