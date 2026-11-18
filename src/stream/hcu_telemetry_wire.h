@@ -28,7 +28,38 @@ enum {
     HCU_TW_EVENT = 3,    /* rare state change: boot stage, map, network, fault, spike */
     HCU_TW_PROBE = 4,    /* the frame's hcu_c3_frame_probe (src/stream/hcu_c3_phase_probe.h) as u32 words */
     HCU_TW_COUNTERS = 5, /* per-frame work counts (HCU_TW_COUNTER_*) */
-    HCU_TW_CONTEXT = 6   /* what the player was doing (HCU_TW_CONTEXT_*) */
+    HCU_TW_CONTEXT = 6,  /* what the player was doing (HCU_TW_CONTEXT_*) */
+    HCU_TW_LINK = 7      /* online link traffic, cost and corrections this frame (HCU_TW_LINK_*), online only */
+};
+
+/* LINK payload: per-frame deltas of hcu_link_stats (src/stream/hcu_link.h) except the *_MAX fields, which are the
+ * largest value seen during the frame. SERVICE_CYCLES is hcu_online_service_frame (socket pump and the render-tick
+ * online pass); APPLY_CYCLES is every online tick pass. */
+enum {
+    HCU_TW_LINK_FRAME,
+    HCU_TW_LINK_RX_BYTES,
+    HCU_TW_LINK_PACKETS,
+    HCU_TW_LINK_PLAYER_TABLES,
+    HCU_TW_LINK_SELF_PACKETS,
+    HCU_TW_LINK_WORLD_TABLES,
+    HCU_TW_LINK_SOUND_PACKETS,
+    HCU_TW_LINK_CONTROL_TABLES,
+    HCU_TW_LINK_REJECTED,
+    HCU_TW_LINK_SEQ_SKIPS,
+    HCU_TW_LINK_SEQ_REORDERS,
+    HCU_TW_LINK_SEND_BLOCKED,
+    HCU_TW_LINK_TX_DROPPED,
+    HCU_TW_LINK_TX_REPLACED,
+    HCU_TW_LINK_TX_DEPTH_MAX,
+    HCU_TW_LINK_SERVICE_CYCLES,
+    HCU_TW_LINK_APPLY_CYCLES,
+    HCU_TW_LINK_CORRECTIONS,
+    HCU_TW_LINK_CORRECTION_MM_SUM,
+    HCU_TW_LINK_CORRECTION_MM_MAX,
+    HCU_TW_LINK_SNAPS,
+    HCU_TW_LINK_ROW_WRITES,
+    HCU_TW_LINK_ROW_WRITE_MM_MAX,
+    HCU_TW_LINK_FIELDS
 };
 
 /* Every per-frame record carries the frame number it describes as its ee_count's companion: FRAME's first word,
@@ -56,7 +87,7 @@ enum {
 };
 
 /* CONTEXT payload. FLAGS bits: 0 fire button held (player 1's pad), 1-3 the unit's zoom level + 1
- * (0: not zoomed), 4 in a vehicle, 5 alive, 6 the unit's trigger state, 7 zoom button pressed, 8-11 view count, 16-23 players in the game, 24-31 local players. VITALS bytes: body, shield (0..255),
+ * (0: not zoomed), 4 in a vehicle, 5 alive, 6 the unit's trigger state, 7 zoom button pressed, 8-11 view count, 12 grenade button held, 16-23 players in the game, 24-31 local players. VITALS bytes: body, shield (0..255),
  * rounds in the held weapon's first magazine (loaded plus reserve, capped at 255), unused. MAP: FNV-1a of the partition name. */
 enum {
     HCU_TW_CONTEXT_FRAME,

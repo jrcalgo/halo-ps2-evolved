@@ -33,6 +33,7 @@ void hcu_telemetry_disc(uint32_t bytes, uint32_t cycles);
 void hcu_telemetry_probe(const void *probe, uint32_t bytes);
 void hcu_telemetry_counters(const uint32_t *counters, uint32_t count);
 void hcu_telemetry_context(const uint32_t *context, uint32_t count);
+void hcu_telemetry_link(const uint32_t *link, uint32_t count);
 void hcu_telemetry_owner(const hcu_owner_report_t *report);
 void hcu_telemetry_event(uint32_t code, uint32_t a, uint32_t b);
 /* Map-boundary event: `phase` is hashed (FNV-1a) so the record stays fixed-size. */
@@ -51,6 +52,7 @@ void hcu_telemetry_flush(void);
 #define hcu_telemetry_probe(probe, bytes) ((void)0)
 #define hcu_telemetry_counters(counters, count) ((void)0)
 #define hcu_telemetry_context(context, count) ((void)0)
+#define hcu_telemetry_link(link, count) ((void)0)
 #define hcu_telemetry_owner(report) ((void)0)
 #define hcu_telemetry_event(code, a, b) ((void)0)
 #define hcu_telemetry_phase(phase, cycle) ((void)0)

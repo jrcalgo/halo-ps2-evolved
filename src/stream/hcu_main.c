@@ -3468,6 +3468,42 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 uint32_t hcu_telemetry_ce_flags(void);
 unsigned hcu_input_bridge_telemetry_latch(void);
 static uint32_t s_telemetry_snapshot[6], s_telemetry_vitals, s_telemetry_views;
+static uint32_t s_telemetry_service_cycles;
+
+/* The frame's online link deltas (LINK record), sent only while an online match runs. */
+static void hcu_telemetry_link_details(void)
+{
+	static hcu_link_stats before;
+	hcu_link_stats now;
+	uint32_t link[HCU_TW_LINK_FIELDS];
+	if (!hcu_chain_online) return;
+	hcu_link_stats_get(&now, 1);
+	memset(link, 0, sizeof link);
+	link[HCU_TW_LINK_RX_BYTES] = now.rx_bytes - before.rx_bytes;
+	link[HCU_TW_LINK_PACKETS] = now.packets - before.packets;
+	link[HCU_TW_LINK_PLAYER_TABLES] = now.player_tables - before.player_tables;
+	link[HCU_TW_LINK_SELF_PACKETS] = now.self_packets - before.self_packets;
+	link[HCU_TW_LINK_WORLD_TABLES] = now.world_tables - before.world_tables;
+	link[HCU_TW_LINK_SOUND_PACKETS] = now.sound_packets - before.sound_packets;
+	link[HCU_TW_LINK_CONTROL_TABLES] = now.control_tables - before.control_tables;
+	link[HCU_TW_LINK_REJECTED] = now.rejected - before.rejected;
+	link[HCU_TW_LINK_SEQ_SKIPS] = now.seq_skips - before.seq_skips;
+	link[HCU_TW_LINK_SEQ_REORDERS] = now.seq_reorders - before.seq_reorders;
+	link[HCU_TW_LINK_SEND_BLOCKED] = now.send_blocked - before.send_blocked;
+	link[HCU_TW_LINK_TX_DROPPED] = now.tx_dropped - before.tx_dropped;
+	link[HCU_TW_LINK_TX_REPLACED] = now.tx_replaced - before.tx_replaced;
+	link[HCU_TW_LINK_TX_DEPTH_MAX] = now.tx_depth_max;
+	link[HCU_TW_LINK_SERVICE_CYCLES] = s_telemetry_service_cycles;
+	link[HCU_TW_LINK_APPLY_CYCLES] = now.apply_cycles - before.apply_cycles;
+	link[HCU_TW_LINK_CORRECTIONS] = now.corrections - before.corrections;
+	link[HCU_TW_LINK_CORRECTION_MM_SUM] = now.correction_mm_sum - before.correction_mm_sum;
+	link[HCU_TW_LINK_CORRECTION_MM_MAX] = now.correction_mm_max;
+	link[HCU_TW_LINK_SNAPS] = now.snaps - before.snaps;
+	link[HCU_TW_LINK_ROW_WRITES] = now.row_writes - before.row_writes;
+	link[HCU_TW_LINK_ROW_WRITE_MM_MAX] = now.row_write_mm_max;
+	before = now;
+	hcu_telemetry_link(link, HCU_TW_LINK_FIELDS);
+}
 
 static void hcu_telemetry_note_snapshot(const halo_ps2_frame_snapshot *snapshot)
 {
@@ -3539,11 +3575,12 @@ static void hcu_telemetry_frame_details(void)
 	{
 		const unsigned pad = hcu_input_bridge_telemetry_latch();
 		context[HCU_TW_CONTEXT_FLAGS] = hcu_telemetry_ce_flags() | ((s_telemetry_views & 0xFu) << 8) |
-			((pad & 1u) ? 1u : 0u) | ((pad & 2u) ? 1u << 7 : 0u);
+			((pad & 1u) ? 1u : 0u) | ((pad & 2u) ? 1u << 7 : 0u) | ((pad & 4u) ? 1u << 12 : 0u);
 	}
 	context[HCU_TW_CONTEXT_VITALS] = s_telemetry_vitals;
 	context[HCU_TW_CONTEXT_MAP] = map_hash;
 	hcu_telemetry_context(context, HCU_TW_CONTEXT_FIELDS);
+	hcu_telemetry_link_details();
 }
 #else
 #define hcu_telemetry_note_snapshot(snapshot) ((void)0)
@@ -3551,7 +3588,15 @@ static void hcu_telemetry_frame_details(void)
 #endif
 void hcu_c3_render_tick(int tick)
 {
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	{
+		const uint32_t service_t0 = timer_cycles();
+		hcu_online_service_frame();
+		s_telemetry_service_cycles = timer_cycles() - service_t0;
+	}
+#else
 	hcu_online_service_frame();
+#endif
 	hcu_telemetry_service();
 	hcu_debug_render_t0 = timer_cycles();
 	hcu_telemetry_frame_begin();

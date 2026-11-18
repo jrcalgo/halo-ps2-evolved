@@ -64,12 +64,13 @@ static uint32_t s_ema_work, s_ema_present, s_ema_outside;
 
 /* The frame being recorded. It is sent when the next frame starts, once its duration is known. */
 static struct {
-	int valid, probe_valid, counters_valid, context_valid;
+	int valid, probe_valid, counters_valid, context_valid, link_valid;
 	uint32_t frame, start, work, present, sender;
 	uint32_t probe[PROBE_BYTES_MAX / 4u];
 	uint32_t probe_words;
 	uint32_t counters[HCU_TW_COUNTER_FIELDS];
 	uint32_t context[HCU_TW_CONTEXT_FIELDS];
+	uint32_t link[HCU_TW_LINK_FIELDS];
 } s_pending;
 
 static void close_socket(void)
@@ -187,6 +188,10 @@ static void finish_pending(uint32_t period)
 		s_pending.context[HCU_TW_CONTEXT_FRAME] = s_pending.frame;
 		hcu_tw_push(&s_ring, HCU_TW_CONTEXT, s_pending.start, s_pending.context, (uint8_t)HCU_TW_CONTEXT_FIELDS);
 	}
+	if (s_pending.link_valid) {
+		s_pending.link[HCU_TW_LINK_FRAME] = s_pending.frame;
+		hcu_tw_push(&s_ring, HCU_TW_LINK, s_pending.start, s_pending.link, (uint8_t)HCU_TW_LINK_FIELDS);
+	}
 	outside = period > s_pending.work + s_pending.present ? period - s_pending.work - s_pending.present : 0u;
 	if (spike) {
 		/* Which coarse phase grew most over its running baseline: render work, the present wait, or the time
@@ -218,6 +223,7 @@ void hcu_telemetry_frame(uint32_t frame, uint32_t start, uint32_t present_begin,
 	s_pending.probe_valid = 0;
 	s_pending.counters_valid = 0;
 	s_pending.context_valid = 0;
+	s_pending.link_valid = 0;
 	s_pending.frame = frame;
 	s_pending.start = start;
 	s_pending.work = present_begin - start;
@@ -238,6 +244,13 @@ void hcu_telemetry_counters(const uint32_t *counters, uint32_t count)
 	if (!s_ready || !s_pending.valid || !counters || count != HCU_TW_COUNTER_FIELDS) return;
 	memcpy(s_pending.counters, counters, sizeof s_pending.counters);
 	s_pending.counters_valid = 1;
+}
+
+void hcu_telemetry_link(const uint32_t *link, uint32_t count)
+{
+	if (!s_ready || !s_pending.valid || !link || count != HCU_TW_LINK_FIELDS) return;
+	memcpy(s_pending.link, link, sizeof s_pending.link);
+	s_pending.link_valid = 1;
 }
 
 void hcu_telemetry_context(const uint32_t *context, uint32_t count)
