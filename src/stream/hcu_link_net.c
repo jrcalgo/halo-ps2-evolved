@@ -264,6 +264,11 @@ static int begin_connect(void)
 		(void)lwip_setsockopt(s_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
 		(void)lwip_setsockopt(s_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 	}
+	{
+		/* Controls are small and go every frame: Nagle would hold one until the last is acknowledged. */
+		int one = 1;
+		(void)lwip_setsockopt(s_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+	}
 	memset(&addr, 0, sizeof addr);
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons((unsigned short)(s_port ? s_port : HCU_LINK_PORT_DEFAULT));

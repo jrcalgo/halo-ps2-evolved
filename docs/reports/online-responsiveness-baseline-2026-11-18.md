@@ -50,3 +50,15 @@ The console ran a telemetry build that takes its address by DHCP, `/home/ai/.cac
 2. **The yank is two corrections.** The row write is up to 20 cm and the blend up to 7 cm, ten times a second. Step 1's pass line is a running correction median under 20 mm with the row write gone.
 3. **Network trouble and local hitches are now separated.** The hitches in this run are all local (disc and object drawing). No stream ever held.
 4. **Nagle cannot be judged here.** Step 2 (`TCP_NODELAY`) needs a run with the console on a real network, either PCSX2 against a companion on another machine or the console itself, to show an effect.
+
+## Results by step (same scenario, PCSX2, one PC)
+
+| Run | Change | Correction p50 / p95 / max | Player table interval p95 | Link cost p99 | FPS | Holds |
+|---|---|---|---|---|---|---|
+| baseline-5 | none | 10 / 42 / 71 mm | 133 ms | 2.1 ms | 29.9 | 0 |
+| step1-1 | no row write; repeated ticks skip the blend; replaced controls keep their buttons; SELF pairs the pose with its tick (patch 0019) | **0 / 0 / 62 mm** | 133 ms | 2.2 ms | 29.9 | 0 |
+| step2-1 | `TCP_NODELAY` on both ends (patch 0020) | 0 / 0 / 47 mm | 104 ms | 2.1 ms | 29.9 | 0 |
+
+- **Step 1 passes:** median under 20 mm and 0 snaps.
+- **The row write was hiding real disagreement.** The player-table row now differs from the local unit by up to 356 mm, which shows how far the companion's view-time pose lags the console's.
+- **Step 2 does no harm on loopback.** Whether it helps has to be judged on a real network.
