@@ -28,16 +28,17 @@ enum {
     HCU_TW_EVENT = 3  /* rare state change: boot stage, map, network, fault */
 };
 
-/* FRAME payload, u32 each: frame number, whole frame cycles, then phase cycles in frame order. */
+/* FRAME payload, u32 each (cycles of the EE Count, 294,912 per ms). Only stamps every gameplay frame
+ * takes anyway, so a telemetry build times the same code as a release build. */
 enum {
-    HCU_TW_FRAME_NUMBER,
-    HCU_TW_FRAME_CYCLES,
-    HCU_TW_FRAME_TICK,
-    HCU_TW_FRAME_VIEW,
-    HCU_TW_FRAME_WAIT,
-    HCU_TW_FRAME_PRESENT,
-    HCU_TW_FRAME_SUBMIT,
-    HCU_TW_FRAME_SPU,
+    HCU_TW_FRAME_NUMBER,   /* renderer frame number */
+    HCU_TW_FRAME_PERIOD,   /* start of this frame minus start of the previous one (what FPS is) */
+    HCU_TW_FRAME_WORK,     /* frame start to video_present: simulation feed, views, GPU waits */
+    HCU_TW_FRAME_PRESENT,  /* video_present: the vertical-sync sleep */
+    HCU_TW_FRAME_SPU,      /* sound requests fed during the frame */
+    HCU_TW_FRAME_SPU_MAX,  /* longest single sound request */
+    HCU_TW_FRAME_SENDER,   /* telemetry's own cost in the previous frame */
+    HCU_TW_FRAME_FLAGS,    /* bit 0..7: decimation shift; bit 8: network up */
     HCU_TW_FRAME_FIELDS
 };
 

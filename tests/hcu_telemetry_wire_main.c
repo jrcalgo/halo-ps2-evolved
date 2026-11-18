@@ -120,7 +120,7 @@ static int write_stream(const char *path)
             uint32_t fields[HCU_TW_FRAME_FIELDS];
             frame_fields(tick, fields);
             fields[HCU_TW_FRAME_NUMBER] = tick;
-            fields[HCU_TW_FRAME_CYCLES] = 9830400u;
+            fields[HCU_TW_FRAME_PERIOD] = 9830400u;
             count += 9830400u;
             hcu_tw_push_frame(&ring, count, fields);
             if (tick % 30 == 0) {
