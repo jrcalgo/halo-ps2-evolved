@@ -26,6 +26,9 @@ typedef struct {
 	 * at most HCU_SPU_UPLOAD_PART) from `data` to `spu_addr`. */
 	uint32_t (*get_addr)(uint16_t entry);
 	int (*upload_raw)(const void *data, uint32_t bytes, uint32_t spu_addr);
+	/* Optional: reads `bytes` (a multiple of 64) of SPU2 RAM at `spu_addr` into `out`, so the stream can check that an
+	 * upload landed. NULL: uploads are trusted. 0 on success. */
+	int (*read_raw)(uint32_t spu_addr, void *out, uint32_t bytes);
 } hcu_spu_hw;
 
 void hcu_spu_attach(const hcu_spu_hw *hw, const hcu_spu_sample *samples, uint32_t count);

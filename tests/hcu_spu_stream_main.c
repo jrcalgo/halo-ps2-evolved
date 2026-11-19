@@ -20,7 +20,8 @@ static uint8_t g_file[1u << 20];
 static uint32_t g_file_size;
 static uint32_t g_piece_offset[PIECES];
 static unsigned g_reads, g_fail_read_at;
-static uint32_t g_voice_addr[24], g_voice_ssa[24];
+static uint32_t g_voice_addr[24], g_voice_ssa[24], g_voice_lsax[24];
+static unsigned g_uploads, g_drop_upload_at, g_fail_upload_at;
 static int g_voice_on[24];
 static uint32_t g_key_on_mask, g_key_ons;
 
@@ -72,6 +73,7 @@ static void h_addr(uint16_t e, uint32_t v)
 {
 	uint32_t voice = (e >> 1) & 31u;
 	if ((e & 0xFF00u) == 0x2000u) g_voice_ssa[voice] = v;
+	if ((e & 0xFF00u) == 0x2100u) g_voice_lsax[voice] = v;
 }
 static void h_switch(uint16_t e, uint32_t v)
 {
@@ -84,20 +86,35 @@ static void h_switch(uint16_t e, uint32_t v)
 	}
 }
 static uint32_t h_get(uint16_t e) { (void)e; return 0; }
-static uint32_t h_get_addr(uint16_t e) { return g_voice_addr[(e >> 1) & 31u]; }
+static uint32_t h_get_addr(uint16_t e)
+{
+	return (e & 0xFF00u) == 0x2100u ? g_voice_lsax[(e >> 1) & 31u] : g_voice_addr[(e >> 1) & 31u];
+}
+/* Upload number g_drop_upload_at is lost without an error (the console's lost voice DMA); g_fail_upload_at is refused. */
 static int h_upload_raw(const void *data, uint32_t bytes, uint32_t addr)
 {
+	g_uploads++;
 	if (addr + bytes > sizeof(g_ram)) return -1;
+	if (g_fail_upload_at && g_uploads == g_fail_upload_at) return -1;
+	if (g_drop_upload_at && g_uploads == g_drop_upload_at) return 0;
 	memcpy(g_ram + addr, data, bytes);
 	return 0;
 }
-static const hcu_spu_hw hw = { h_param, h_addr, h_switch, h_get, 0, 0, h_get_addr, h_upload_raw };
+static int h_read_raw(uint32_t addr, void *out, uint32_t bytes)
+{
+	if (addr + bytes > sizeof(g_ram) || (bytes & 63u)) return -1;
+	memcpy(out, g_ram + addr, bytes);
+	return 0;
+}
+static const hcu_spu_hw hw = { h_param, h_addr, h_switch, h_get, 0, 0, h_get_addr, h_upload_raw, h_read_raw };
+static const hcu_spu_hw hw_blind = { h_param, h_addr, h_switch, h_get, 0, 0, h_get_addr, h_upload_raw, 0 };
 
 static uint8_t g_play[2][1u << 20];
 static uint32_t g_played[2];
 
-/* The voices play `blocks` blocks: a block's bytes are collected (but for its flags byte) and a loop-end flag sends
- * the voice back to its start address. */
+/* The voices play `blocks` blocks the way SPU2 does: a block's bytes are collected (but for its flags byte); a
+ * loop-start flag sets the voice's loop address to that block; a loop-end flag sends it to the loop address, and
+ * without the repeat bit also silences it. Nothing stops a voice at the end of a ring but a loop-end flag. */
 static void play_blocks(uint32_t blocks)
 {
 	uint32_t v, n;
@@ -105,10 +122,17 @@ static void play_blocks(uint32_t blocks)
 		uint32_t voice = HCU_STREAM_VOICE_L + v;
 		for (n = 0; n < blocks; ++n) {
 			const uint8_t *block = g_ram + g_voice_addr[voice];
+			if (!g_voice_on[voice]) { memset(g_play[v] + g_played[v], 0, 16u); g_played[v] += 16u; continue; }
 			memcpy(g_play[v] + g_played[v], block, 16u);
 			g_play[v][g_played[v] + 1u] = 0;
 			g_played[v] += 16u;
-			g_voice_addr[voice] = (block[1] & 1u) ? g_voice_ssa[voice] : g_voice_addr[voice] + 16u;
+			if (block[1] & 4u) g_voice_lsax[voice] = g_voice_addr[voice];
+			if (block[1] & 1u) {
+				g_voice_addr[voice] = g_voice_lsax[voice];
+				if (!(block[1] & 2u)) g_voice_on[voice] = 0;
+			} else {
+				g_voice_addr[voice] = (g_voice_addr[voice] + 16u) & (sizeof(g_ram) - 1u);
+			}
 		}
 	}
 }
@@ -119,8 +143,9 @@ static int run(uint32_t step_blocks, uint32_t steps, int late_queue)
 	static uint8_t expected[2][1u << 20];
 	hcu_spu_stream_stats stats;
 	memset(g_ram, 0, sizeof(g_ram)); memset(g_voice_on, 0, sizeof(g_voice_on));
-	g_played[0] = g_played[1] = 0; g_key_ons = 0; g_reads = 0;
+	g_played[0] = g_played[1] = 0; g_key_ons = 0; g_reads = 0; g_uploads = 0;
 	memset(g_voice_addr, 0, sizeof(g_voice_addr)); memset(g_voice_ssa, 0, sizeof(g_voice_ssa));
+	memset(g_voice_lsax, 0, sizeof(g_voice_lsax));
 	for (i = 0; i < PIECES; ++i) {
 		uint32_t b;
 		for (v = 0; v < 2u; ++v)
@@ -189,6 +214,61 @@ int main(void)
 	}
 	hcu_spu_stream_get_stats(&stats);
 	CHECK(stats.read_fails >= 1u);
+	hcu_spu_stream_stop();
+	g_fail_read_at = 0;
+
+	/* A ring upload lost without an error (the console: the left ring's half 1 never landed, so the left voice ran on
+	 * into the right ring and both looped it). The read-back catches it at start and sends it again: exact playback. */
+	CHECK(hcu_spu_stream_open(&hw, &source) == 0);
+	g_drop_upload_at = 3;
+	CHECK(run(52u, 130u, 1) == 0);
+	hcu_spu_stream_get_stats(&stats);
+	CHECK(stats.verify_fails == 1u && stats.resyncs == 0u && stats.pieces_started == 3u);
+	hcu_spu_stream_stop();
+
+	/* The same loss with no read-back: the left voice strays into the right ring, the stream notices, refills both
+	 * rings and keys the voices on again; refills go on and both voices end on their own rings. */
+	CHECK(hcu_spu_stream_open(&hw_blind, &source) == 0);
+	{
+		uint32_t step, refills_at_resync = 0;
+		memset(g_ram, 0, sizeof(g_ram)); memset(g_voice_on, 0, sizeof(g_voice_on));
+		g_played[0] = g_played[1] = 0; g_uploads = 0; g_drop_upload_at = 3;
+		CHECK(hcu_spu_stream_queue(0) == 0 && hcu_spu_stream_queue(1) == 0 && hcu_spu_stream_queue(2) == 0);
+		CHECK(hcu_spu_stream_start(8191) == 0);
+		for (step = 0; step < 400u; ++step) { /* 13 s: about 20 halves */
+			play_blocks(52u);
+			hcu_spu_stream_tick(); hcu_spu_stream_tick();
+			hcu_spu_stream_get_stats(&stats);
+			if (stats.resyncs && !refills_at_resync) refills_at_resync = stats.refills + 1u;
+		}
+		hcu_spu_stream_get_stats(&stats);
+		CHECK(stats.resyncs == 1u);
+		CHECK(stats.refills > refills_at_resync + 8u);
+		CHECK(stats.pieces_started == 3u);
+		CHECK(g_voice_addr[HCU_STREAM_VOICE_L] >= HCU_STREAM_RING_L && g_voice_addr[HCU_STREAM_VOICE_L] < HCU_STREAM_RING_R);
+		CHECK(g_voice_addr[HCU_STREAM_VOICE_R] >= HCU_STREAM_RING_R);
+	}
+	hcu_spu_stream_stop();
+	g_drop_upload_at = 0;
+
+	/* An upload the hardware refuses is sent again: exact playback. */
+	CHECK(hcu_spu_stream_open(&hw, &source) == 0);
+	g_fail_upload_at = 3;
+	CHECK(run(52u, 130u, 1) == 0);
+	hcu_spu_stream_get_stats(&stats);
+	CHECK(stats.upload_fails == 1u && stats.resyncs == 0u);
+	hcu_spu_stream_stop();
+	g_fail_upload_at = 0;
+
+	/* A flag in the audio (an end without repeat, mid-piece) would silence the voice: the player clears it. */
+	g_file[g_piece_offset[0] + 100u * 16u + 1u] = 0x01u;
+	CHECK(hcu_spu_stream_open(&hw, &source) == 0);
+	CHECK(run(52u, 130u, 1) == 0);
+	hcu_spu_stream_get_stats(&stats);
+	CHECK(stats.resyncs == 0u);
+	hcu_spu_stream_stop();
+	g_file[g_piece_offset[0] + 100u * 16u + 1u] = 0;
+
 	/* a corrupt header is refused */
 	g_fail_read_at = 0;
 	g_file[0] = 'X';

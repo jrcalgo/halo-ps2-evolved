@@ -184,3 +184,14 @@ def test_stream_record_decodes_mode_signed_fields_and_addresses():
     assert out["open_result"] == -2 and out["pending"] == -1
     assert out["refills"] == 6 and out["underruns"] == 1
     assert out["nax_l"] == "0x1f4010" and out["nax_l_again"] == "0x1f4020" and out["nax_r"] == "0x1f8010"
+    assert "resyncs" not in out  # a record from before the ring checks still decodes
+
+
+def test_stream_record_decodes_ring_checks():
+    payload = [120, 4000, 3 | (3 << 4), 0, 118, 6, 0, 0, 2, 0, 1, 1, 1, 0xFFFFFFFF, 0x1F4010, 0x1F4020, 0x1FC010,
+               1, 2, 0, 3, 0x1F0000, 0x1F8000, 3, 3]
+    out = rx.record_object(8, tuple(payload))
+    assert out["resyncs"] == 1 and out["verify_fails"] == 2 and out["upload_fails"] == 0
+    assert out["upload_retries"] == 3
+    assert out["lsax_l"] == "0x1f0000" and out["lsax_r"] == "0x1f8000"
+    assert out["end_flag_l"] == 3 and out["end_flag_r"] == 3

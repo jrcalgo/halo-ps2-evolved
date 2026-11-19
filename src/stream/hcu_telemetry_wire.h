@@ -90,6 +90,15 @@ enum {
     HCU_TW_STREAM_NAX_L,
     HCU_TW_STREAM_NAX_L_AGAIN,
     HCU_TW_STREAM_NAX_R,
+    /* appended: the ring checks (older receivers keep the fields above) */
+    HCU_TW_STREAM_RESYNCS,      /* a voice played outside its own ring and both were restarted */
+    HCU_TW_STREAM_VERIFY_FAILS, /* ring uploads whose read-back did not match */
+    HCU_TW_STREAM_UPLOAD_FAILS, /* ring uploads the hardware refused */
+    HCU_TW_STREAM_UPLOAD_RETRIES,/* voice DMAs refused while busy and sent again (all SPU2 uploads) */
+    HCU_TW_STREAM_LSAX_L,       /* each voice's loop address now */
+    HCU_TW_STREAM_LSAX_R,
+    HCU_TW_STREAM_END_FLAG_L,   /* flags byte of each ring's last block read back from SPU2 RAM (3 = loop end, repeat) */
+    HCU_TW_STREAM_END_FLAG_R,
     HCU_TW_STREAM_FIELDS
 };
 

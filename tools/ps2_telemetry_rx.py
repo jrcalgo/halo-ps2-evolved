@@ -56,7 +56,9 @@ SIM_FIELDS = ("frame", "tick", "units", "ai", "players_before", "effects", "firs
               "objects", "players_after", "hud", "player_effects", "particles", "contrails", "particle_systems",
               "widgets", "sound", "scenario", "raster", "ticks")
 STREAM_FIELDS = ("frame", "menu_ms", "mode", "open_result", "ticks", "refills", "underruns", "read_fails", "pieces",
-                 "silent_halves", "queued", "playing", "last_half", "pending", "nax_l", "nax_l_again", "nax_r")
+                 "silent_halves", "queued", "playing", "last_half", "pending", "nax_l", "nax_l_again", "nax_r",
+                 "resyncs", "verify_fails", "upload_fails", "upload_retries", "lsax_l", "lsax_r", "end_flag_l",
+                 "end_flag_r")
 LINK_FIELDS = ("frame", "rx_bytes", "packets", "player_tables", "self_packets", "world_tables", "sound_packets",
                "control_tables", "rejected", "seq_skips", "seq_reorders", "send_blocked", "tx_dropped", "tx_replaced",
                "tx_depth_max", "service_cycles", "apply_cycles", "corrections", "correction_mm_sum",
@@ -191,7 +193,7 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
         for key in ("open_result", "pending"):
             if key in out and out[key] >= 0x80000000:
                 out[key] -= 1 << 32
-        for key in ("nax_l", "nax_l_again", "nax_r"):
+        for key in ("nax_l", "nax_l_again", "nax_r", "lsax_l", "lsax_r"):
             if key in out:
                 out[key] = f"{out[key]:#08x}"
         return out

@@ -2386,6 +2386,12 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 				&record[HCU_TW_STREAM_NAX_R], &last_half, &pending);
 			record[HCU_TW_STREAM_LAST_HALF] = last_half;
 			record[HCU_TW_STREAM_PENDING] = (uint32_t)pending;
+			record[HCU_TW_STREAM_RESYNCS] = st.resyncs;
+			record[HCU_TW_STREAM_VERIFY_FAILS] = st.verify_fails;
+			record[HCU_TW_STREAM_UPLOAD_FAILS] = st.upload_fails;
+			record[HCU_TW_STREAM_UPLOAD_RETRIES] = hcu_spu_upload_retries();
+			hcu_spu_stream_loop_debug(&record[HCU_TW_STREAM_LSAX_L], &record[HCU_TW_STREAM_LSAX_R],
+				&record[HCU_TW_STREAM_END_FLAG_L], &record[HCU_TW_STREAM_END_FLAG_R]);
 			hcu_telemetry_stream(record, HCU_TW_STREAM_FIELDS);
 		}
 #endif

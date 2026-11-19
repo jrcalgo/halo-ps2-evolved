@@ -66,8 +66,11 @@ static int hw_upload(const hcu_spu_sample *sample, uint32_t spu_addr);
 static int hw_upload_part(const hcu_spu_sample *sample, uint32_t spu_addr, uint32_t offset, uint32_t bytes);
 static uint32_t hw_get_addr(uint16_t entry);
 static int hw_upload_raw(const void *data, uint32_t bytes, uint32_t spu_addr);
+static int hw_read_raw(uint32_t spu_addr, void *out, uint32_t bytes);
 static const hcu_spu_hw s_hw = { hw_set_param, hw_set_addr, hw_set_switch, hw_get_switch, hw_upload, hw_upload_part,
-	hw_get_addr, hw_upload_raw };
+	hw_get_addr, hw_upload_raw, hw_read_raw };
+static uint32_t s_upload_retries; /* voice DMAs refused (busy) and sent again */
+uint32_t hcu_spu_upload_retries(void) { return s_upload_retries; }
 
 #if defined(HALO_PS2_BOOT_DIAG) && HALO_PS2_BOOT_DIAG
 /* Same sequence as the linked SDK's SifExecModuleBuffer, with checkpoints
@@ -167,6 +170,11 @@ int hcu_spu_init(void)
 	}
 	hcu_boot_diag_note("SPU sd init", 0, 0, 0);
 	(void)sceSdRemote(1, rSdInit, HCU_SPU_SD_INIT_COLD, 0, 0, 0, 0, 0);
+	/* No reverb on either core, and core 1's effect work area ends below the music rings (the last 64 KB of SPU2 RAM),
+	 * so a reverb buffer can never be written over them on the console. */
+	(void)sceSdRemote(1, rSdSetCoreAttr, HCU_SPU_CORE0 | SD_CORE_EFFECT_ENABLE, 0, 0, 0, 0, 0);
+	(void)sceSdRemote(1, rSdSetCoreAttr, HCU_SPU_CORE1 | SD_CORE_EFFECT_ENABLE, 0, 0, 0, 0, 0);
+	hw_set_addr((uint16_t)(HCU_SPU_CORE1 | SD_ADDR_EEA), HCU_STREAM_RING_L - 1u);
 	hcu_boot_diag_note("SPU mixer", 0, 0, 0);
 	/* CORE1 carries the effect voices to the output; CORE0 is muted like audsrv does. */
 	hw_set_param((uint16_t)(HCU_SPU_CORE0 | SD_PARAM_MVOLL), 0);
@@ -199,22 +207,41 @@ int hcu_spu_init(void)
 	return 0;
 }
 
+/* One voice DMA from the IOP stage into SPU2 RAM, waited on. On the console a transfer can be refused while the DMA
+ * channel is still busy (PCSX2 finishes every transfer at once, so it never is): the result is checked and a refused
+ * transfer is waited out and sent again, rather than returning as if the bytes had landed. */
 static int upload_chunk(const uint8_t *data, uint32_t bytes, uint32_t spu_addr)
 {
 	uint32_t padded = (bytes + 63u) & ~63u;
+	int attempt;
 	if (padded > bytes) memset(s_stage + bytes, 0, padded - bytes);
 	hcu_boot_diag_note("SPU to IOP", padded, spu_addr, 0);
 	if (sceSdTransToIOP(s_stage, s_iop_stage, padded, 1) < 0) return -1;
-	hcu_boot_diag_note("SPU DMA call", padded, spu_addr, 0);
-	(void)sceSdRemote(1, rSdVoiceTrans, 0, SD_TRANS_WRITE | SD_TRANS_MODE_DMA,
-		(u8 *)s_iop_stage, spu_addr, padded, 0);
-	hcu_boot_diag_note("SPU DMA wait", padded, spu_addr, 0);
-	(void)sceSdRemote(1, rSdVoiceTransStatus, 0, 1, 0, 0, 0, 0);
-	(void)data;
-	return 0;
+	for (attempt = 0; attempt < 4; ++attempt) {
+		int sent;
+		hcu_boot_diag_note("SPU DMA call", padded, spu_addr, (unsigned)attempt);
+		sent = sceSdRemote(1, rSdVoiceTrans, 0, SD_TRANS_WRITE | SD_TRANS_MODE_DMA,
+			(u8 *)s_iop_stage, spu_addr, padded, 0);
+		hcu_boot_diag_note("SPU DMA wait", padded, spu_addr, 0);
+		(void)sceSdRemote(1, rSdVoiceTransStatus, 0, 1, 0, 0, 0, 0);
+		if (sent >= 0) { (void)data; return 0; }
+		s_upload_retries++;
+	}
+	return -2;
 }
 
-static int read_exact(int token, void *dst, uint32_t bytes);
+/* Reads SPU2 RAM back (voice DMA into the IOP stage, then IOP to EE) so the music stream can check an upload landed. */
+static int hw_read_raw(uint32_t spu_addr, void *out, uint32_t bytes)
+{
+	SifRpcReceiveData_t rd;
+	if (!s_hw_ready || !bytes || bytes > HCU_SPU_STAGE_BYTES || (bytes & 63u) || ((uintptr_t)out & 63u)) return -1;
+	if (sceSdRemote(1, rSdVoiceTrans, 0, SD_TRANS_READ | SD_TRANS_MODE_DMA, (u8 *)s_iop_stage, spu_addr, bytes, 0) < 0)
+		return -2;
+	(void)sceSdRemote(1, rSdVoiceTransStatus, 0, 1, 0, 0, 0, 0);
+	sceSifWriteBackDCache(out, (int)bytes); /* no dirty line may land on top of the DMA'd bytes */
+	if (sceSifGetOtherData(&rd, s_iop_stage, out, (int)bytes, 0) < 0) return -3;
+	return 0;
+}
 
 static uint32_t hw_get_addr(uint16_t entry)
 {
@@ -227,6 +254,8 @@ static int hw_upload_raw(const void *data, uint32_t bytes, uint32_t spu_addr)
 	memcpy(s_stage, data, bytes);
 	return upload_chunk(s_stage, bytes, spu_addr);
 }
+
+static int read_exact(int token, void *dst, uint32_t bytes);
 
 /* One slice of a sample: the slices are read and uploaded on separate game ticks. */
 static int hw_upload_part(const hcu_spu_sample *sample, uint32_t spu_addr, uint32_t offset, uint32_t bytes)

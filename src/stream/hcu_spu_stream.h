@@ -41,6 +41,9 @@ typedef struct {
 	uint32_t read_fails;   /* segments that read as silence */
 	uint32_t pieces_started;
 	uint32_t silent_halves;/* halves filled with silence: nothing was queued */
+	uint32_t upload_fails; /* uploads the hardware refused (each retried once) */
+	uint32_t verify_fails; /* uploads whose read-back did not match what was sent (each retried once) */
+	uint32_t resyncs;      /* a voice was found playing outside its own ring: both rings refilled, voices keyed on again */
 } hcu_spu_stream_stats;
 
 /* Parses and validates the stream file's header and piece table. 0 on success. Does not touch the hardware. */
@@ -57,6 +60,9 @@ uint32_t hcu_spu_stream_queued(void);
 int hcu_spu_stream_start(uint32_t volume);
 /* Telemetry: the voices' raw play addresses (NAX; L read twice) and the refill state. */
 void hcu_spu_stream_debug(uint32_t *nax_l, uint32_t *nax_l_again, uint32_t *nax_r, uint32_t *last_half, int32_t *pending);
+/* Telemetry: each voice's loop address (LSAX) and the flags byte of each ring's last block as read back from SPU2 RAM
+ * (0xFF when it cannot be read). Costs two register reads and, with read_raw, two 64-byte reads. */
+void hcu_spu_stream_loop_debug(uint32_t *lsax_l, uint32_t *lsax_r, uint32_t *end_flag_l, uint32_t *end_flag_r);
 /* Once per frame: refills the half the voices have left. */
 void hcu_spu_stream_tick(void);
 void hcu_spu_stream_stop(void);
@@ -64,6 +70,8 @@ int hcu_spu_stream_playing(void);
 void hcu_spu_stream_get_stats(hcu_spu_stream_stats *out);
 
 #if defined(__mips__)
+/* Voice DMAs the console refused while busy and that were sent again, since boot (all SPU2 uploads). */
+uint32_t hcu_spu_upload_retries(void);
 /* Opens the stream file through the file bridge and attaches it. 0 on success. */
 int hcu_spu_stream_open_path(const char *path);
 #endif
