@@ -5177,11 +5177,16 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	printf("HALO_PS2_LOCAL storage-boot-ready\n");
-	/* Before the menu audio client starts. Cross on LINK only connects. */
-	if (hcu_link_net_prepare() != 0)
-		printf("HALO_PS2_LOCAL link-net prepare-failed\n");
-	if (hcu_chain_online)
+	/* The network drivers load only for an online match (chained online, or picking ONLINE in the menu).
+	 * Never at boot: ps2sdk's dev9 turns off every DEV9 device interrupt and installs its own dispatcher
+	 * (dev9_init), and under OPL's HDD mode the game's disc is the internal HDD on that same DEV9: loading
+	 * it here cut the disc off, and the sound driver's load after it never returned (physical console,
+	 * 2026-11-18: STAGE 8 TIMEOUT "sdr entry not recorded"). Before the menu audio client starts. */
+	if (hcu_chain_online) {
+		if (hcu_link_net_prepare() != 0)
+			printf("HALO_PS2_LOCAL link-net prepare-failed\n");
 		(void)hcu_link_net_start(hcu_chain_link_host, hcu_chain_link_port);
+	}
 #if defined(HALO_PS2_OPL_DIAG_TELEMETRY) && HALO_PS2_OPL_DIAG_TELEMETRY
 	hcu_opl_diag_telemetry_init();
 #endif

@@ -321,6 +321,11 @@ int hcu_link_net_prepare(void)
 	return 0;
 }
 
+int hcu_link_net_drivers_loaded(void)
+{
+	return s_lwip_ready;
+}
+
 int hcu_link_net_start(const char *host, unsigned port)
 {
 	t_ip_info info;
@@ -491,6 +496,8 @@ void hcu_link_net_stop(void) {}
 int hcu_link_net_failed(void) { return 0; }
 
 int hcu_link_net_up(void) { return 0; }
+
+int hcu_link_net_drivers_loaded(void) { return 0; }
 
 void hcu_link_net_pump_until_address(void) {}
 

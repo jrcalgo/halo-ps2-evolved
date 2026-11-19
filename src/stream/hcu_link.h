@@ -279,6 +279,8 @@ int hcu_link_net_failed(void);
 void hcu_link_net_pump(void);
 /* Telemetry bring-up: 1 once the stack has an address (static or a DHCP lease). */
 int hcu_link_net_up(void);
+/* 1 once DEV9/NETMAN/SMAP and lwIP are loaded (by a match's link, never by telemetry). */
+int hcu_link_net_drivers_loaded(void);
 /* Advance DEV9/NETMAN/SMAP/lwIP and the address only; never opens the directory connection. */
 void hcu_link_net_pump_until_address(void);
 /* Called by hcu_link_net_stop before lwIP is torn down (telemetry closes its socket). */
