@@ -70,7 +70,7 @@ def load(path: Path) -> dict[int, dict]:
         if kind == "memory":
             MEMORY_RECORDS.append(obj)
             continue
-        if kind not in ("frame", "probe", "counters", "context", "link", "sim") or obj.get("frame") is None:
+        if kind not in ("frame", "probe", "counters", "context", "link", "sim", "hud") or obj.get("frame") is None:
             continue
         entry = frames.setdefault(obj["frame"], {})
         entry[kind] = obj["probe"] if kind == "probe" else obj
@@ -247,6 +247,81 @@ def sim_and_memory(frames: dict[int, dict], skip: int) -> None:
             print(f"{name[:27]:<28}{now:>9}{g['high']:>9}{cap:>9}{g['used_bytes']:>11}{g['capacity_bytes']:>11}")
 
 
+def hud_summary(frames: dict[int, dict], skip: int) -> dict | None:
+    """HUD records: deferrals by reason, the alternating pattern, drops in the drawn count, and the HUD textures that
+    missed the GS texture cache or the RAM chunk cache most often."""
+    huds = [frames[n]["hud"] for n in sorted(frames) if n > skip and "hud" in frames[n]]
+    if not huds:
+        return None
+    reasons: dict[str, int] = {}
+    keys: dict[str, int] = {}
+    for h in huds:
+        for name, count in h.get("reasons", {}).items():
+            reasons[name] = reasons.get(name, 0) + count
+        if h["deferred"] and h.get("last_deferred_key"):
+            keys[h["last_deferred_key"]] = keys.get(h["last_deferred_key"], 0) + 1
+    deferred = [1 if h["deferred"] else 0 for h in huds]
+    flips = sum(1 for a, b in zip(deferred, deferred[1:]) if a != b)
+    drops = [huds[i]["frame"] for i in range(1, len(huds)) if huds[i - 1]["drawn"] - huds[i]["drawn"] >= 3]
+    gs_changes: dict[int, int] = {}
+    disc: dict[int, int] = {}
+    for a, b in zip(huds, huds[1:]):
+        if b["gs_miss_chunk"] != a["gs_miss_chunk"]:
+            gs_changes[b["gs_miss_chunk"]] = gs_changes.get(b["gs_miss_chunk"], 0) + 1
+        if b["disc_miss_chunk"] != a["disc_miss_chunk"] or b["disc_miss_bytes"] != a["disc_miss_bytes"]:
+            disc[b["disc_miss_chunk"]] = b["disc_miss_bytes"]
+    return {"frames": len(huds), "frames_deferred": sum(deferred), "deferred_total": sum(h["deferred"] for h in huds),
+            "alternation": round(flips / max(1, len(huds) - 1), 3), "reasons": reasons,
+            "deferred_keys": sorted(keys.items(), key=lambda kv: -kv[1])[:6], "drawn_drops": len(drops),
+            "drawn_drop_frames": drops[:12], "drawn_median": pct([h["drawn"] for h in huds], 0.5),
+            "gs_miss_chunks": sorted(gs_changes.items(), key=lambda kv: -kv[1])[:6], "disc_miss_chunks": disc}
+
+
+def view_summary(frames: dict[int, dict], skip: int) -> dict | None:
+    """Frame time by camera heading (45 degree sectors) and by heading and triangles drawn; the slowest views."""
+    rows = []
+    for n in sorted(frames):
+        e = frames[n]
+        c, f = e.get("context") or {}, e.get("frame")
+        if n <= skip or not f or "yaw" not in c:
+            continue
+        rows.append((c["yaw"], c["pitch"], c["x"], c["y"], f["period_ms"], (e.get("counters") or {}).get("triangles", 0)))
+    if not rows:
+        return None
+    sectors = {}
+    for yaw, _pitch, _x, _y, period, tris in rows:
+        sector = int(((yaw + 22.5) % 360) // 45) * 45
+        sectors.setdefault(sector, []).append((period, tris))
+    by_sector = {s: {"n": len(v), "p50": round(pct([p for p, _ in v], 0.5), 1), "p95": round(pct([p for p, _ in v], 0.95), 1),
+                     "tris_p50": pct([t for _, t in v], 0.5)} for s, v in sorted(sectors.items())}
+    slow_low = [r for r in rows if r[4] > 50.0 and r[5] < 4000]
+    worst = sorted(rows, key=lambda r: -r[4])[:8]
+    return {"by_sector": by_sector,
+            "slow_with_few_triangles": len(slow_low),
+            "worst": [{"yaw": r[0], "pitch": r[1], "x": r[2], "y": r[3], "period_ms": round(r[4], 1), "triangles": r[5]}
+                      for r in worst]}
+
+
+def hud_and_view(frames: dict[int, dict], skip: int) -> None:
+    hud = hud_summary(frames, skip)
+    if hud:
+        print(f"\nHUD: {hud['frames']} frames, deferred in {hud['frames_deferred']} ({hud['deferred_total']} requests), "
+              f"alternation {hud['alternation']}, drawn median {hud['drawn_median']}, drops of 3+ {hud['drawn_drops']}")
+        print(f"  reasons {hud['reasons']}")
+        print(f"  deferred elements (tag:bitmap, frames) {hud['deferred_keys']}")
+        print(f"  GS cache misses by chunk {hud['gs_miss_chunks']}  disc misses {hud['disc_miss_chunks']}")
+        if hud["drawn_drop_frames"]:
+            print(f"  drop frames {hud['drawn_drop_frames']}")
+    view = view_summary(frames, skip)
+    if view:
+        print("\nview: frame ms by heading (sector start, degrees)")
+        for sector, d in view["by_sector"].items():
+            print(f"  {sector:>4}  n {d['n']:>5}  p50 {d['p50']:>6}  p95 {d['p95']:>6}  triangles p50 {d['tris_p50']}")
+        print(f"  frames over 50 ms with under 4000 triangles: {view['slow_with_few_triangles']}")
+        for w in view["worst"]:
+            print(f"  worst {w}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("session", type=Path)
@@ -292,6 +367,7 @@ def main() -> int:
             causes[spike.get("cause")] = causes.get(spike.get("cause"), 0) + 1
         print(f"  spike causes {causes}")
     sim_and_memory(frames, args.skip_frames)
+    hud_and_view(frames, args.skip_frames)
     worst = sorted(report["spikes"], key=lambda s: -s["period_ms"])[:args.spikes]
     print(f"\nspikes over 36 ms: {len(report['spikes'])} (worst {len(worst)} shown)")
     for spike in worst:

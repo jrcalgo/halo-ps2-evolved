@@ -195,3 +195,20 @@ def test_stream_record_decodes_ring_checks():
     assert out["upload_retries"] == 3
     assert out["lsax_l"] == "0x1f0000" and out["lsax_r"] == "0x1f8000"
     assert out["end_flag_l"] == 3 and out["end_flag_r"] == 3
+
+
+def test_hud_record_names_reasons_and_keys():
+    payload = [500, 18, 1, 0, 0, 0, 0, 0, 1, 0, 0, (0x1234 << 16) | 7, 1147, 0, 0]
+    out = rx.record_object(11, tuple(payload))
+    assert rx.TYPE_NAMES[11] == "hud"
+    assert out["drawn"] == 18 and out["deferred"] == 1
+    assert out["reasons"] == {"text_busy": 1}
+    assert out["last_deferred_key"] == "1234:7" and out["gs_miss_chunk"] == 1147
+
+
+def test_context_camera_fields_are_signed_and_optional():
+    flags = 0x20 | (1 << 8)
+    old = rx.record_object(6, (10, flags, 0, 0xCEA059D3))
+    assert "yaw" not in old and old["alive"]
+    new = rx.record_object(6, (10, flags, 0, 0xCEA059D3, (-90500) & 0xFFFFFFFF, 12000, (-1234) & 0xFFFFFFFF, 5678))
+    assert new["yaw"] == -90.5 and new["pitch"] == 12.0 and new["x"] == -12.34 and new["y"] == 56.78

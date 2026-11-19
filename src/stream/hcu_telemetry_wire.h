@@ -32,7 +32,8 @@ enum {
     HCU_TW_LINK = 7,     /* online link traffic, cost and corrections this frame (HCU_TW_LINK_*), online only */
     HCU_TW_STREAM = 8,   /* disc music stream state, once a second (HCU_TW_STREAM_*), not tied to a frame */
     HCU_TW_SIM = 9,      /* simulation sections' EE cycles this frame (HCU_TW_SIM_*) */
-    HCU_TW_MEMORY = 10   /* game-state groups and the EE heap, about once a second (HCU_TW_MEMORY_*) */
+    HCU_TW_MEMORY = 10,  /* game-state groups and the EE heap, about once a second (HCU_TW_MEMORY_*) */
+    HCU_TW_HUD = 11      /* HUD requests drawn and deferred this frame, by reason (HCU_TW_HUD_*) */
 };
 
 /* LINK payload: per-frame deltas of hcu_link_stats (src/stream/hcu_link.h) except the *_MAX fields, which are the
@@ -163,7 +164,27 @@ enum {
     HCU_TW_CONTEXT_FLAGS,
     HCU_TW_CONTEXT_VITALS,
     HCU_TW_CONTEXT_MAP,
+    /* appended: view 0's camera (signed values in u32) */
+    HCU_TW_CONTEXT_YAW_MDEG,    /* heading, millidegrees, atan2(forward y, forward x) */
+    HCU_TW_CONTEXT_PITCH_MDEG,  /* millidegrees, up positive */
+    HCU_TW_CONTEXT_X_CM,        /* world position, cm */
+    HCU_TW_CONTEXT_Y_CM,
     HCU_TW_CONTEXT_FIELDS
+};
+
+/* HUD payload, every gameplay frame. DRAWN/DEFERRED and the reason counts are this frame's (reasons in the order of
+ * HCU_HUD_DEFER_* in src/stream/hcu_bitmap_dispatch.h: radar capacity, radar other, radar unbracketed, quad space,
+ * leases, text busy, text capacity, texture cache). The keys and chunks are the latest seen, not this frame's. */
+enum {
+    HCU_TW_HUD_FRAME,
+    HCU_TW_HUD_DRAWN,
+    HCU_TW_HUD_DEFERRED,
+    HCU_TW_HUD_REASON_FIRST,
+    HCU_TW_HUD_LAST_DEFERRED_KEY = HCU_TW_HUD_REASON_FIRST + 8,
+    HCU_TW_HUD_GS_MISS_CHUNK,
+    HCU_TW_HUD_DISC_MISS_CHUNK,
+    HCU_TW_HUD_DISC_MISS_BYTES,
+    HCU_TW_HUD_FIELDS
 };
 
 /* FRAME payload, u32 each (cycles of the EE Count, 294,912 per ms). Only stamps every gameplay frame

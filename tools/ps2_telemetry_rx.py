@@ -38,7 +38,7 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
 EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
-TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory", 11: "hud"}
 def _memory_names() -> dict[int, str]:
     """Game-state group names by FNV-1a hash, from the literal names the engine source gives game_state_data_new and
     game_state_memory_pool_new (the MEMORY record carries only the hash)."""
@@ -69,7 +69,11 @@ COUNTER_FIELDS = ("frame", "objects_drawn", "triangles", "fx_drawn", "effects_se
                   "texture_misses", "voices_active", "voices_refused", "disc_bytes", "disc_cycles",
                   "snap_objects", "snap_effects", "snap_decals", "snap_fx_requests", "snap_particle_roots",
                   "snap_fx_dropped")
-CONTEXT_FIELDS = ("frame", "flags", "vitals", "map")
+CONTEXT_FIELDS = ("frame", "flags", "vitals", "map", "yaw_mdeg", "pitch_mdeg", "x_cm", "y_cm")
+HUD_DEFER_REASONS = ("radar_capacity", "radar_other", "radar_unbracketed", "quad_space", "leases", "text_busy",
+                     "text_capacity", "texture_cache")
+HUD_FIELDS = ("frame", "drawn", "deferred", *HUD_DEFER_REASONS, "last_deferred_key", "gs_miss_chunk",
+              "disc_miss_chunk", "disc_miss_bytes")
 
 
 def _probe_fields() -> tuple[str, ...]:
@@ -197,9 +201,21 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
             if key in out:
                 out[key] = f"{out[key]:#08x}"
         return out
+    if kind == 11:
+        out = dict(zip(HUD_FIELDS, payload))
+        out["reasons"] = {k: out.pop(k) for k in HUD_DEFER_REASONS if k in out and out[k]}
+        if "last_deferred_key" in out:
+            key = out["last_deferred_key"]
+            out["last_deferred_key"] = None if key == 0xFFFFFFFF else f"{key >> 16:04x}:{key & 0xFFFF}"
+        return out
     if kind == 6 and len(payload) >= 4:
         _frame, flags, vitals, map_hash = payload[:4]
-        return {"frame": _frame, "firing": bool(flags & 1), "zoom": ((flags >> 1) & 7) - 1 if flags & 0xE else None,
+        camera = {}
+        if len(payload) >= 8:
+            signed = [v - (1 << 32) if v >= 0x80000000 else v for v in payload[4:8]]
+            camera = {"yaw": round(signed[0] / 1000, 1), "pitch": round(signed[1] / 1000, 1),
+                      "x": round(signed[2] / 100, 2), "y": round(signed[3] / 100, 2)}
+        return {**camera, "frame": _frame, "firing": bool(flags & 1), "zoom": ((flags >> 1) & 7) - 1 if flags & 0xE else None,
                 "vehicle": bool(flags & 0x10), "alive": bool(flags & 0x20), "unit_trigger": bool(flags & 0x40),
                 "zoom_button": bool(flags & 0x80), "grenade_button": bool(flags & 0x1000), "views": (flags >> 8) & 0xF,
                 "players": (flags >> 16) & 0xFF, "local_players": flags >> 24,
