@@ -641,6 +641,8 @@ def main() -> None:
             OUT = OUT.with_name(OUT.name + "-prompt")
         if os.environ.get("HCU_DEBUG_FIRE") == "1":
             OUT = OUT.with_name(OUT.name + "-fire")
+        if os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
+            OUT = OUT.with_name(OUT.name + "-engine-telemetry")
         if os.environ.get("HCU_DEBUG_ZOOM") == "1":
             OUT = OUT.with_name(OUT.name + "-zoom")
         if os.environ.get("HCU_DEBUG_FLASHLIGHT") == "1":

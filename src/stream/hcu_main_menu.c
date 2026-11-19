@@ -5,6 +5,7 @@
 #include "stream/hcu_main_menu.h"
 #include "stream/hcu_map_table.h"
 #include "stream/hcu_telemetry.h"
+#include "stream/hcu_telemetry_wire.h"
 #include "stream/hcu_online_menu.h"
 #include "stream/hcu_menu_pages.h"
 #include "stream/hcu_menu_gametypes.h"
@@ -2233,6 +2234,10 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 	int theme_phase = 0; unsigned theme_next_ms = 0, theme_played = 0, theme_last = 3u, theme_seed = 0;
 	int theme_streamed = 0; /* the music plays from disc (hcu_spu_stream) at its retail rate */
 	unsigned theme_stream_logged = 0;
+	int theme_open_result = -1000; /* hcu_spu_stream_open_path, for telemetry */
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+	unsigned stream_record_ms = 0;
+#endif
 	static const char *const theme_loops[3] = { "sound\\music\\title1\\loops", "sound\\music\\title1\\loops2",
 		"sound\\music\\title1\\loops3" };
 #endif
@@ -2288,6 +2293,9 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 			if (spu_result == 0) {
 				int stream_result = hcu_spu_stream_open_path("D:\\packages\\menu_music.hms");
 				hcu_boot_diag_note("menu music ret", (unsigned)stream_result, 0, 0);
+#if defined(__mips__)
+				theme_open_result = stream_result;
+#endif
 			}
 		}
 	}
@@ -2353,6 +2361,34 @@ enum hcu_main_menu_action hcu_main_menu_run(video_t *video,
 				}
 			}
 		}
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+		/* Once a second: the music stream's state and the voices' raw play addresses (the menu has no frame records). */
+		if (menu_elapsed_ms() >= stream_record_ms + 1000u) {
+			uint32_t record[HCU_TW_STREAM_FIELDS];
+			hcu_spu_stream_stats st;
+			uint32_t last_half; int32_t pending;
+			stream_record_ms = menu_elapsed_ms();
+			hcu_spu_stream_get_stats(&st);
+			record[HCU_TW_STREAM_FRAME] = frame;
+			record[HCU_TW_STREAM_MS] = stream_record_ms;
+			record[HCU_TW_STREAM_MODE] = (uint32_t)(hcu_spu_stream_ready() ? 1 : 0) | (uint32_t)(theme_streamed ? 2 : 0) |
+				((uint32_t)theme_phase << 4);
+			record[HCU_TW_STREAM_OPEN_RESULT] = (uint32_t)theme_open_result;
+			record[HCU_TW_STREAM_TICKS] = st.ticks;
+			record[HCU_TW_STREAM_REFILLS] = st.refills;
+			record[HCU_TW_STREAM_UNDERRUNS] = st.underruns;
+			record[HCU_TW_STREAM_READ_FAILS] = st.read_fails;
+			record[HCU_TW_STREAM_PIECES] = st.pieces_started;
+			record[HCU_TW_STREAM_SILENT_HALVES] = st.silent_halves;
+			record[HCU_TW_STREAM_QUEUED] = hcu_spu_stream_queued();
+			record[HCU_TW_STREAM_PLAYING] = (uint32_t)hcu_spu_stream_playing();
+			hcu_spu_stream_debug(&record[HCU_TW_STREAM_NAX_L], &record[HCU_TW_STREAM_NAX_L_AGAIN],
+				&record[HCU_TW_STREAM_NAX_R], &last_half, &pending);
+			record[HCU_TW_STREAM_LAST_HALF] = last_half;
+			record[HCU_TW_STREAM_PENDING] = (uint32_t)pending;
+			hcu_telemetry_stream(record, HCU_TW_STREAM_FIELDS);
+		}
+#endif
 		if (!theme_phase) {
 			unsigned intro = hcu_spu_sound_length_ms(hcu_spu_name_hash("sound\\music\\title1\\in"));
 			theme_next_ms = intro ? intro : 33290u;

@@ -29,7 +29,10 @@ enum {
     HCU_TW_PROBE = 4,    /* the frame's hcu_c3_frame_probe (src/stream/hcu_c3_phase_probe.h) as u32 words */
     HCU_TW_COUNTERS = 5, /* per-frame work counts (HCU_TW_COUNTER_*) */
     HCU_TW_CONTEXT = 6,  /* what the player was doing (HCU_TW_CONTEXT_*) */
-    HCU_TW_LINK = 7      /* online link traffic, cost and corrections this frame (HCU_TW_LINK_*), online only */
+    HCU_TW_LINK = 7,     /* online link traffic, cost and corrections this frame (HCU_TW_LINK_*), online only */
+    HCU_TW_STREAM = 8,   /* disc music stream state, once a second (HCU_TW_STREAM_*), not tied to a frame */
+    HCU_TW_SIM = 9,      /* simulation sections' EE cycles this frame (HCU_TW_SIM_*) */
+    HCU_TW_MEMORY = 10   /* game-state groups and the EE heap, about once a second (HCU_TW_MEMORY_*) */
 };
 
 /* LINK payload: per-frame deltas of hcu_link_stats (src/stream/hcu_link.h) except the *_MAX fields, which are the
@@ -65,6 +68,59 @@ enum {
     HCU_TW_LINK_REMOTE_RAW_JERK_MM_MAX, /* the same for the latest table's place */
     HCU_TW_LINK_FIELDS
 };
+
+/* STREAM payload: the menu's streamed music (src/stream/hcu_spu_stream.c). Stats are running totals; NAX_L/NAX_R are
+ * the two voices' play addresses read now (NAX_L_AGAIN a second read right after, to show whether it moves), which
+ * decide the refills: a NAX outside the ring means no half ever counts as played. */
+enum {
+    HCU_TW_STREAM_FRAME,        /* menu frame */
+    HCU_TW_STREAM_MS,           /* menu clock */
+    HCU_TW_STREAM_MODE,         /* bit 0 stream file open, bit 1 stream started, bits 4.. theme phase */
+    HCU_TW_STREAM_OPEN_RESULT,  /* hcu_spu_stream_open_path result (signed) */
+    HCU_TW_STREAM_TICKS,
+    HCU_TW_STREAM_REFILLS,
+    HCU_TW_STREAM_UNDERRUNS,
+    HCU_TW_STREAM_READ_FAILS,
+    HCU_TW_STREAM_PIECES,
+    HCU_TW_STREAM_SILENT_HALVES,
+    HCU_TW_STREAM_QUEUED,
+    HCU_TW_STREAM_PLAYING,
+    HCU_TW_STREAM_LAST_HALF,
+    HCU_TW_STREAM_PENDING,      /* half awaiting refill, or 0xffffffff */
+    HCU_TW_STREAM_NAX_L,
+    HCU_TW_STREAM_NAX_L_AGAIN,
+    HCU_TW_STREAM_NAX_R,
+    HCU_TW_STREAM_FIELDS
+};
+
+/* SIM payload: the frame, then the cycles each game_tick / game_frame section took this frame, in the engine's
+ * hcu_simprof.h order (SP_TICK is the whole tick, the rest are parts of it except the last seven, which are
+ * game_frame's), and the ticks run (slot SP_FRAME). */
+enum {
+    HCU_TW_SIM_FRAME,
+    HCU_TW_SIM_TICK, HCU_TW_SIM_UNITS, HCU_TW_SIM_AI, HCU_TW_SIM_PLAYERS_BEFORE, HCU_TW_SIM_EFFECTS,
+    HCU_TW_SIM_FIRST_PERSON, HCU_TW_SIM_ENGINE, HCU_TW_SIM_SCRIPTS, HCU_TW_SIM_OBJECTS, HCU_TW_SIM_PLAYERS_AFTER,
+    HCU_TW_SIM_HUD, HCU_TW_SIM_PLAYER_EFFECTS,
+    HCU_TW_SIM_PARTICLES, HCU_TW_SIM_CONTRAILS, HCU_TW_SIM_PARTICLE_SYSTEMS, HCU_TW_SIM_WIDGETS, HCU_TW_SIM_SOUND,
+    HCU_TW_SIM_SCENARIO, HCU_TW_SIM_RASTER,
+    HCU_TW_SIM_TICKS,
+    HCU_TW_SIM_FIELDS
+};
+#define HCU_TW_SIM_SECTIONS 20u /* engine slots SP_TICK..SP_FRAME */
+
+/* MEMORY payload: a header, then rows of three words (game_state.c game_state_telemetry_rows): the name's FNV-1a
+ * hash; in use (live datums, or a pool's bytes); capacity (element size << 15 | maximum count, or 1 << 31 | pool
+ * bytes). Long tables go out as several records, FIRST_ROW saying where each starts. */
+enum {
+    HCU_TW_MEMORY_FRAME,
+    HCU_TW_MEMORY_FIRST_ROW,
+    HCU_TW_MEMORY_TOTAL_ROWS,
+    HCU_TW_MEMORY_HEAP_USED,   /* EE malloc arena bytes in use (mallinfo uordblks) */
+    HCU_TW_MEMORY_HEAP_FREE,   /* free inside the arena (fordblks) */
+    HCU_TW_MEMORY_HEAP_ARENA,  /* arena bytes taken from the system (arena) */
+    HCU_TW_MEMORY_HEADER
+};
+#define HCU_TW_MEMORY_ROWS_PER_RECORD 60u
 
 /* Every per-frame record carries the frame number it describes as its ee_count's companion: FRAME's first word,
  * and the first payload word of PROBE (sequence/frame are its first fields), COUNTERS and CONTEXT. A frame's

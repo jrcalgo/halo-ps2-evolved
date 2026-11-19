@@ -196,6 +196,16 @@ int hcu_spu_stream_start(uint32_t volume)
 	return 0;
 }
 
+void hcu_spu_stream_debug(uint32_t *nax_l, uint32_t *nax_l_again, uint32_t *nax_r, uint32_t *last_half, int32_t *pending)
+{
+	int on = s_open && s_hw && s_hw->get_addr;
+	*nax_l = on ? s_hw->get_addr(voice_entry(HCU_STREAM_VOICE_L, SD_VOICE_ADDR_NAX)) : 0u;
+	*nax_l_again = on ? s_hw->get_addr(voice_entry(HCU_STREAM_VOICE_L, SD_VOICE_ADDR_NAX)) : 0u;
+	*nax_r = on ? s_hw->get_addr(voice_entry(HCU_STREAM_VOICE_R, SD_VOICE_ADDR_NAX)) : 0u;
+	*last_half = s_last_half;
+	*pending = s_pending;
+}
+
 void hcu_spu_stream_tick(void)
 {
 	if (!s_playing) return;

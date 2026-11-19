@@ -56,12 +56,21 @@ COUNTS = ("objects_drawn", "triangles", "fx_drawn", "snap_effects", "snap_fx_req
           "model_misses", "texture_misses", "voices_active", "voices_refused", "disc_bytes")
 
 
+MEMORY_RECORDS: list[dict] = []
+SIM_SECTIONS = ("tick", "units", "ai", "players_before", "effects", "first_person", "engine", "scripts",
+                "objects", "players_after", "hud", "player_effects", "particles", "contrails", "particle_systems",
+                "widgets", "sound", "scenario", "raster")
+
+
 def load(path: Path) -> dict[int, dict]:
     frames: dict[int, dict] = {}
     for line in path.open():
         obj = json.loads(line)
         kind = obj.get("type")
-        if kind not in ("frame", "probe", "counters", "context", "link") or obj.get("frame") is None:
+        if kind == "memory":
+            MEMORY_RECORDS.append(obj)
+            continue
+        if kind not in ("frame", "probe", "counters", "context", "link", "sim") or obj.get("frame") is None:
             continue
         entry = frames.setdefault(obj["frame"], {})
         entry[kind] = obj["probe"] if kind == "probe" else obj
@@ -209,6 +218,35 @@ def classify_spikes(spikes: list[dict], link: dict) -> None:
                           "local" if local else "unclear")
 
 
+def sim_and_memory(frames: dict[int, dict], skip: int) -> None:
+    """SIM: each simulation section's ms per frame (game_tick's parts, then game_frame's); MEMORY: each game-state
+    group's live count at its last report and its highest, against its maximum, plus the EE heap."""
+    sims = [frames[n]["sim"] for n in sorted(frames) if n > skip and "sim" in frames[n]]
+    if sims:
+        print(f"\nsimulation sections, ms per frame (n {len(sims)})")
+        print(f"{'section':<17}{'median':>9}{'p95':>9}{'p99':>9}{'max':>9}")
+        for name in SIM_SECTIONS:
+            values = [s.get(name, 0.0) for s in sims]
+            print(f"{name:<17}{pct(values, 0.5):>9.2f}{pct(values, 0.95):>9.2f}{pct(values, 0.99):>9.2f}{max(values):>9.2f}")
+        ticks = [s.get("ticks", 0) for s in sims]
+        print(f"ticks per frame: median {pct(ticks, 0.5)} max {max(ticks)}")
+    if MEMORY_RECORDS:
+        groups: dict[str, dict] = {}
+        for record in MEMORY_RECORDS:
+            for row in record["rows"]:
+                g = groups.setdefault(row["name"], {"high": 0, **row})
+                g.update(row)
+                g["high"] = max(g["high"], row.get("used", row["used_bytes"]))
+        last = MEMORY_RECORDS[-1]
+        print(f"\nmemory (last of {len(MEMORY_RECORDS)} records): EE heap in use {last['heap_used']} free {last['heap_free']}"
+              f" arena {last['heap_arena']}")
+        print(f"{'group':<28}{'now':>9}{'high':>9}{'max':>9}{'bytes now':>11}{'bytes cap':>11}")
+        for name, g in sorted(groups.items(), key=lambda kv: -kv[1]["capacity_bytes"]):
+            now = g.get("used", g["used_bytes"])
+            cap = g.get("maximum", g["capacity_bytes"])
+            print(f"{name[:27]:<28}{now:>9}{g['high']:>9}{cap:>9}{g['used_bytes']:>11}{g['capacity_bytes']:>11}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("session", type=Path)
@@ -216,7 +254,8 @@ def main() -> int:
     parser.add_argument("--spikes", type=int, default=20, help="spikes to print (worst first)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
-    report = summarise(load(args.session), args.skip_frames)
+    frames = load(args.session)
+    report = summarise(frames, args.skip_frames)
     if args.json:
         if report.get("link"):
             report["link"].pop("_age", None)
@@ -252,6 +291,7 @@ def main() -> int:
         for spike in report["spikes"]:
             causes[spike.get("cause")] = causes.get(spike.get("cause"), 0) + 1
         print(f"  spike causes {causes}")
+    sim_and_memory(frames, args.skip_frames)
     worst = sorted(report["spikes"], key=lambda s: -s["period_ms"])[:args.spikes]
     print(f"\nspikes over 36 ms: {len(report['spikes'])} (worst {len(worst)} shown)")
     for spike in worst:

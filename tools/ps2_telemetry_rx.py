@@ -38,7 +38,25 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
 EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
-TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory"}
+def _memory_names() -> dict[int, str]:
+    """Game-state group names by FNV-1a hash, from the literal names the engine source gives game_state_data_new and
+    game_state_memory_pool_new (the MEMORY record carries only the hash)."""
+    import pathlib
+    source = pathlib.Path(__file__).resolve().parent.parent / "submodules/halo-ce-universal/source"
+    names: dict[int, str] = {}
+    for path in source.rglob("*.c") if source.is_dir() else ():
+        for match in re.finditer(r'game_state_(?:data|memory_pool)_new\(\s*"([^"]+)"', path.read_text(errors="replace")):
+            names[fnv1a(match.group(1)[:32])] = match.group(1)
+    return names
+
+
+MEMORY_NAMES: dict[int, str] = {}
+SIM_FIELDS = ("frame", "tick", "units", "ai", "players_before", "effects", "first_person", "engine", "scripts",
+              "objects", "players_after", "hud", "player_effects", "particles", "contrails", "particle_systems",
+              "widgets", "sound", "scenario", "raster", "ticks")
+STREAM_FIELDS = ("frame", "menu_ms", "mode", "open_result", "ticks", "refills", "underruns", "read_fails", "pieces",
+                 "silent_halves", "queued", "playing", "last_half", "pending", "nax_l", "nax_l_again", "nax_r")
 LINK_FIELDS = ("frame", "rx_bytes", "packets", "player_tables", "self_packets", "world_tables", "sound_packets",
                "control_tables", "rejected", "seq_skips", "seq_reorders", "send_blocked", "tx_dropped", "tx_replaced",
                "tx_depth_max", "service_cycles", "apply_cycles", "corrections", "correction_mm_sum",
@@ -147,6 +165,35 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
         for key in ("service_cycles", "apply_cycles"):
             if key in out:
                 out[key.replace("_cycles", "_ms")] = round(out.pop(key) / CYCLES_PER_MS, 3)
+        return out
+    if kind == 9:
+        out = dict(zip(SIM_FIELDS, payload))
+        return {k: (v if k in ("frame", "ticks") else round(v / CYCLES_PER_MS, 3)) for k, v in out.items()}
+    if kind == 10 and len(payload) >= 6:
+        frame, first, total, heap_used, heap_free, heap_arena = payload[:6]
+        rows = []
+        for i in range(6, len(payload) - 2, 3):
+            name_hash, used, cap = payload[i:i + 3]
+            if cap & 0x80000000:
+                rows.append({"name": MEMORY_NAMES.get(name_hash, f"{name_hash:08x}"), "pool": True,
+                             "used_bytes": used, "capacity_bytes": cap & 0x7FFFFFFF})
+            else:
+                size, maximum = cap >> 15, cap & 0x7FFF
+                rows.append({"name": MEMORY_NAMES.get(name_hash, f"{name_hash:08x}"), "pool": False,
+                             "used": used, "maximum": maximum, "element_size": size,
+                             "used_bytes": used * size, "capacity_bytes": maximum * size})
+        return {"frame": frame, "first_row": first, "total_rows": total, "heap_used": heap_used,
+                "heap_free": heap_free, "heap_arena": heap_arena, "rows": rows}
+    if kind == 8:
+        out = dict(zip(STREAM_FIELDS, payload))
+        mode = out.get("mode", 0)
+        out["mode"] = {"file_open": bool(mode & 1), "streamed": bool(mode & 2), "theme_phase": mode >> 4}
+        for key in ("open_result", "pending"):
+            if key in out and out[key] >= 0x80000000:
+                out[key] -= 1 << 32
+        for key in ("nax_l", "nax_l_again", "nax_r"):
+            if key in out:
+                out[key] = f"{out[key]:#08x}"
         return out
     if kind == 6 and len(payload) >= 4:
         _frame, flags, vitals, map_hash = payload[:4]
@@ -323,6 +370,9 @@ class SessionFiles:
     def close(self) -> None:
         for handle in (*self.json.values(), *self.bin.values()):
             handle.close()
+
+
+MEMORY_NAMES.update(_memory_names())
 
 
 def main() -> int:

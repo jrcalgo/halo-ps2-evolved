@@ -411,6 +411,8 @@ def main() -> None:
             profile += "-prompt"
         if os.environ.get("HCU_DEBUG_FIRE") == "1":
             profile += "-fire"
+        if os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
+            profile += "-engine-telemetry"
         if os.environ.get("HCU_DEBUG_ZOOM") == "1":
             profile += "-zoom"
         if os.environ.get("HCU_DEBUG_FLASHLIGHT") == "1":
@@ -478,6 +480,8 @@ def main() -> None:
         source_flags.append("-DHCU_DEBUG_PROMPT=1")
     if hcu_c3 and os.environ.get("HCU_DEBUG_FIRE") == "1":
         source_flags.append("-DHCU_DEBUG_FIRE=1")
+    if hcu_c3 and os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
+        source_flags.append("-DHCU_ENGINE_TELEMETRY=1")
     if hcu_c3 and os.environ.get("HCU_DEBUG_ZOOM") == "1":
         source_flags.append("-DHCU_DEBUG_ZOOM=1")
     if hcu_c3 and os.environ.get("HCU_DEBUG_FLASHLIGHT") == "1":
@@ -712,6 +716,9 @@ def main() -> None:
                 roots.extend(("halo_ps2_bitmap_frame_last_status",
                               "halo_ps2_bitmap_frame_failure_count",
                               "halo_ps2_c3_fx_stream_drops"))
+            if hcu_c3 and os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
+                # The parent's MEMORY telemetry record reads the game-state groups (hcu_main.c).
+                roots.append("game_state_telemetry_rows")
             rooted_link = subprocess.run(
                 [str(linker), "-r", "--gc-sections", *[arg for name in roots for arg in ("-u", name)],
                  f"@{response}", "-o", str(rooted)],

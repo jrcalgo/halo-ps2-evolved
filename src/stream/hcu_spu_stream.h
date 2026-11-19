@@ -55,6 +55,8 @@ uint32_t hcu_spu_stream_queued(void);
 /* Fills both halves of both rings from the queue and keys the two voices on together. `volume` is the voice volume
  * (0..0x3FFF); the channels are panned hard left and right. 0 on success. */
 int hcu_spu_stream_start(uint32_t volume);
+/* Telemetry: the voices' raw play addresses (NAX; L read twice) and the refill state. */
+void hcu_spu_stream_debug(uint32_t *nax_l, uint32_t *nax_l_again, uint32_t *nax_r, uint32_t *last_half, int32_t *pending);
 /* Once per frame: refills the half the voices have left. */
 void hcu_spu_stream_tick(void);
 void hcu_spu_stream_stop(void);

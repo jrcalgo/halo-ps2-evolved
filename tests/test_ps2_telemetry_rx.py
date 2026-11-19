@@ -173,3 +173,14 @@ def test_link_record_decodes_and_report_classifies_spikes(tmp_path):
 def test_link_record_remote_fields_reach_the_report():
     from ps2_telemetry_rx import LINK_FIELDS
     assert LINK_FIELDS[-4:] == ("remote_ahead", "remote_held", "remote_jerk_mm_max", "remote_raw_jerk_mm_max")
+
+
+def test_stream_record_decodes_mode_signed_fields_and_addresses():
+    payload = [120, 4000, 1 | 2 | (3 << 4), 0xFFFFFFFE, 118, 6, 1, 0, 2, 0, 1, 1, 1, 0xFFFFFFFF,
+               0x1F4010, 0x1F4020, 0x1F8010]
+    out = rx.record_object(8, tuple(payload))
+    assert rx.TYPE_NAMES[8] == "stream"
+    assert out["mode"] == {"file_open": True, "streamed": True, "theme_phase": 3}
+    assert out["open_result"] == -2 and out["pending"] == -1
+    assert out["refills"] == 6 and out["underruns"] == 1
+    assert out["nax_l"] == "0x1f4010" and out["nax_l_again"] == "0x1f4020" and out["nax_r"] == "0x1f8010"

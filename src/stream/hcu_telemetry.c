@@ -253,6 +253,18 @@ void hcu_telemetry_link(const uint32_t *link, uint32_t count)
 	s_pending.link_valid = 1;
 }
 
+void hcu_telemetry_record(uint8_t type, const uint32_t *payload, uint32_t count)
+{
+	if (s_ready && payload && count && count <= 255u)
+		hcu_tw_push(&s_ring, type, TELEMETRY_NOW(), payload, (uint8_t)count);
+}
+
+void hcu_telemetry_stream(const uint32_t *stream, uint32_t count)
+{
+	if (s_ready && stream && count == HCU_TW_STREAM_FIELDS)
+		hcu_tw_push(&s_ring, HCU_TW_STREAM, TELEMETRY_NOW(), stream, (uint8_t)HCU_TW_STREAM_FIELDS);
+}
+
 void hcu_telemetry_context(const uint32_t *context, uint32_t count)
 {
 	if (!s_ready || !s_pending.valid || !context || count != HCU_TW_CONTEXT_FIELDS) return;

@@ -3533,6 +3533,53 @@ static void hcu_telemetry_note_snapshot(const halo_ps2_frame_snapshot *snapshot)
 	}
 }
 
+#include <malloc.h>
+/* game_state.c (engine, telemetry builds) */
+long game_state_telemetry_rows(unsigned long *out, long maximum_rows);
+/* The engine's simulation section timers (hcu_simprof.h, telemetry builds): running 32-bit cycle totals, sent as this
+ * frame's differences. */
+extern unsigned hcu_sp_cyc32[HCU_TW_SIM_SECTIONS];
+static void hcu_telemetry_sim_details(void)
+{
+	static uint32_t before[HCU_TW_SIM_SECTIONS];
+	uint32_t record[HCU_TW_SIM_FIELDS];
+	unsigned i;
+	record[HCU_TW_SIM_FRAME] = (uint32_t)s_c3r.frames;
+	for (i = 0; i < HCU_TW_SIM_SECTIONS; ++i) {
+		record[HCU_TW_SIM_TICK + i] = (uint32_t)hcu_sp_cyc32[i] - before[i];
+		before[i] = (uint32_t)hcu_sp_cyc32[i];
+	}
+	hcu_telemetry_record(HCU_TW_SIM, record, HCU_TW_SIM_FIELDS);
+}
+
+/* About once a second: every game-state data array and pool (live count against its maximum) and the EE heap. */
+static void hcu_telemetry_memory_details(void)
+{
+	static unsigned long rows[3u * 256u];
+	static uint32_t frames;
+	uint32_t record[HCU_TW_MEMORY_HEADER + 3u * HCU_TW_MEMORY_ROWS_PER_RECORD];
+	struct mallinfo heap;
+	long total, first;
+	if (++frames < 30u) return;
+	frames = 0;
+	total = game_state_telemetry_rows(rows, 256);
+	heap = mallinfo();
+	first = 0;
+	do {
+		long count = total - first, i;
+		if (count > (long)HCU_TW_MEMORY_ROWS_PER_RECORD) count = (long)HCU_TW_MEMORY_ROWS_PER_RECORD;
+		record[HCU_TW_MEMORY_FRAME] = (uint32_t)s_c3r.frames;
+		record[HCU_TW_MEMORY_FIRST_ROW] = (uint32_t)first;
+		record[HCU_TW_MEMORY_TOTAL_ROWS] = (uint32_t)total;
+		record[HCU_TW_MEMORY_HEAP_USED] = (uint32_t)heap.uordblks;
+		record[HCU_TW_MEMORY_HEAP_FREE] = (uint32_t)heap.fordblks;
+		record[HCU_TW_MEMORY_HEAP_ARENA] = (uint32_t)heap.arena;
+		for (i = 0; i < 3 * count; ++i) record[HCU_TW_MEMORY_HEADER + i] = (uint32_t)rows[3 * first + i];
+		hcu_telemetry_record(HCU_TW_MEMORY, record, HCU_TW_MEMORY_HEADER + 3u * (uint32_t)count);
+		first += count;
+	} while (first < total);
+}
+
 static void hcu_telemetry_frame_details(void)
 {
 	static uint32_t refused_before, map_hash;
@@ -3585,6 +3632,8 @@ static void hcu_telemetry_frame_details(void)
 	context[HCU_TW_CONTEXT_MAP] = map_hash;
 	hcu_telemetry_context(context, HCU_TW_CONTEXT_FIELDS);
 	hcu_telemetry_link_details();
+	hcu_telemetry_sim_details();
+	hcu_telemetry_memory_details();
 }
 #else
 #define hcu_telemetry_note_snapshot(snapshot) ((void)0)

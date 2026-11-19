@@ -274,6 +274,10 @@ def main() -> None:
     parser.add_argument("--reuse-objects-from", type=Path,
                         help="seed parent and gameplay .o trees from a previous probe output, then compile without -B")
     args = parser.parse_args()
+    if args.telemetry:
+        # The engine's own telemetry hooks (simulation section timers, game-state memory rows) build into a closure
+        # of their own; hcu_ps2_closure.py and hcu_ps2_link.py read the same switch.
+        os.environ["HCU_ENGINE_TELEMETRY"] = "1"
     try:
         c3_build_preset = apply_c3_build_preset(os.environ)
     except ValueError as error:
@@ -377,6 +381,8 @@ def main() -> None:
             closure_suffix += "-prompt"
         if os.environ.get("HCU_DEBUG_FIRE") == "1":
             closure_suffix += "-fire"
+        if os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
+            closure_suffix += "-engine-telemetry"
         if os.environ.get("HCU_DEBUG_FLASH") == "1":
             closure_suffix += "-flash"
         if os.environ.get("HCU_C3_SESSION_TRACE") == "1":
