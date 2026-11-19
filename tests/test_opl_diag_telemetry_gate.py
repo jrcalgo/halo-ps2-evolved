@@ -44,3 +44,22 @@ def test_telemetry_build_satisfies_the_live_telemetry_requirement(tmp_path):
     elf = tmp_path / "BLOODGUL.ELF"
     elf.write_bytes(b"ELF HALO_PS2_TELEMETRY_V1")
     assert_diagnostic_elves_have_live_telemetry([elf])
+
+
+def test_iso_builder_refuses_stock_sdrdrv(tmp_path):
+    import pytest
+    import build_hcu_opl_iso as iso
+    if not iso.STOCK_SDRDRV.is_file():
+        pytest.skip("ps2sdk not built")
+    stock = iso.STOCK_SDRDRV.read_bytes()
+    bad = tmp_path / "menu.elf"
+    bad.write_bytes(b"\x7fELF" + bytes(64) + stock + bytes(64))
+    good = tmp_path / "ok.elf"
+    changed = bytearray(stock)
+    changed[len(changed) // 2] ^= 0xFF
+    good.write_bytes(b"\x7fELF" + bytes(64) + bytes(changed) + bytes(64))
+    assert iso.elf_carries_stock_sdrdrv(bad)
+    assert not iso.elf_carries_stock_sdrdrv(good)
+    with pytest.raises(SystemExit):
+        iso.assert_no_stock_sdrdrv([good, bad])
+    iso.assert_no_stock_sdrdrv([good])

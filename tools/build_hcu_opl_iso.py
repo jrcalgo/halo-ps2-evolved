@@ -161,6 +161,36 @@ def elf_has_live_telemetry(path: Path) -> bool:
     return any(marker in data for marker in LIVE_TELEMETRY_MARKERS)
 
 
+STOCK_SDRDRV = ROOT / "build/toolchain/install/ps2sdk/iop/irx/sdrdrv.irx"
+
+
+def elf_carries_stock_sdrdrv(path: Path) -> bool:
+    """Whether the ELF embeds ps2sdk's stock sdrdrv.irx, plain (the menu) or LZ4-packed (the guests, as
+    hcu_irx_unpack expects). Its startup returns 2 (removable resident), which leaves the physical console's
+    loadfile call stalled: the menu hangs after the loading screen (STAGE 8 "sdr entry not recorded",
+    docs/reports/opl-apa-qualification-2026-11-07.md). The qualified driver returns 0."""
+    if not STOCK_SDRDRV.is_file():
+        return False
+    stock = STOCK_SDRDRV.read_bytes()
+    data = path.read_bytes()
+    if stock in data:
+        return True
+    try:
+        sys.path.insert(0, str(ROOT / "submodules/halo-ps2/tools"))
+        from halo2ps2.hp2 import lz4_compress
+    except ImportError:
+        return False
+    return lz4_compress(stock) in data
+
+
+def assert_no_stock_sdrdrv(elfs: list[Path]) -> None:
+    bad = [str(p) for p in elfs if p.is_file() and elf_carries_stock_sdrdrv(p)]
+    if bad:
+        raise SystemExit("refusing ISO: stock sdrdrv.irx (start result 2, stalls the physical console) in "
+                         + ", ".join(bad) + "; build with WORLD_HCU_SDRDRV_IRX="
+                         "build/opl-qualification/sdr-gameplay/irx/sdr-gameplay.irx")
+
+
 def assert_release_omits_live_telemetry(elfs: list[Path]) -> None:
     """The play disc is not a diagnostic session. Live telemetry stays in the OPL diagnostic ISO and in
     telemetry builds."""
@@ -388,6 +418,7 @@ def main() -> int:
         assert_diagnostic_elves_have_live_telemetry(telemetry_elves)
     else:
         assert_release_omits_live_telemetry(telemetry_elves)
+    assert_no_stock_sdrdrv(telemetry_elves)
     missing = [f"{iso} ({path})" for iso, path, _weight in sources if not path.is_file()]
     if missing:
         parser.error("missing ISO inputs: " + ", ".join(missing))
