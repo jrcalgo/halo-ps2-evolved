@@ -636,6 +636,26 @@ static void proxy_release(struct proxy_slot *slot)
 	slot->unit_index = slot->weapon_index = NONE;
 }
 
+/* The proxy's team, for the engine's allegiance checks (aim assist's targets are enemies only: aim_assist.c).
+ * A unit made with no team counts as everyone's enemy, so teammates pulled the console's aim as enemies did.
+ * The console's own player has its engine's team, not the host's numbering, so the host's teams are compared:
+ * a remote on the console player's host team (its own row) takes the console player's engine team, any other
+ * a different one. In free for all every player has a host team of its own, so all are enemies. */
+static void proxy_team(long unit_index, const hcu_link_player_state *remote, const hcu_link_player_state *players,
+	int player_count)
+{
+	struct player_datum *me = player_try_and_get(local_player_get_player_index(0));
+	struct object_datum *object = object_try_and_get(unit_index);
+	int j, my_host_team = -1;
+	short mine, team;
+	if (!me || !object) return;
+	for (j = 0; j < player_count; ++j) if (players[j].local) { my_host_team = players[j].team; break; }
+	mine = me->team_index;
+	if (my_host_team >= 0 && remote->team == my_host_team) team = mine;
+	else team = mine == 0 ? 1 : 0;
+	object->object.owner_team_index = team;
+}
+
 static long proxy_new(const hcu_link_player_state *remote)
 {
 	struct object_placement_data data;
@@ -813,6 +833,7 @@ static void apply_proxies(struct object_datum *local, const hcu_link_player_stat
 			#endif
 		}
 		if (!control) continue;
+		proxy_team(slot->unit_index, remote, players, player_count);
 		proxy_hold(slot, control->weapon_hash);
 		proxy_place(slot->unit_index, remote);
 		proxy_drive(slot, control);
