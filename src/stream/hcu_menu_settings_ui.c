@@ -66,6 +66,8 @@ typedef struct sctx {
 	int kind[3];             /* picker: what each of the three items shows: 0 nothing, 1 a profile, 2 the create slot */
 	int slot[3];
 	unsigned colors[3];      /* colour picker: the colour of each item */
+	unsigned video_first;    /* VIDEO & AUDIO: the row the screen's first item slot shows in this pass */
+	int video_rows_only;     /* VIDEO & AUDIO second pass: only the item rows, the rest is already drawn */
 	char text[160];
 } sctx;
 
@@ -257,43 +259,65 @@ static int hook_advanced(void *user, const hcu_fe_op *op, hcu_menu_ui_override *
 
 #define VIDEO_CENTER 445
 
+/* VIDEO & AUDIO shows all its rows at once on the advanced-controls layout, which has five item slots: the screen is
+ * drawn once for rows 0-4 and once more (item slots only) for rows 5-9, each row moved to its place in a list as tall
+ * as the retail rows plus the help box below them (hidden on this page). The layout is measured from the screen's own
+ * ops on the first frame: the label y of item slots 0 and 1, and the help box's bottom. */
+static int s_video_y0, s_video_pitch, s_video_bottom;
+
+static int video_row_dy(unsigned row, unsigned slot)
+{
+	int pitch;
+	if (s_video_pitch <= 0 || s_video_bottom <= s_video_y0) return 0;
+	pitch = (s_video_bottom - s_video_y0) / (int)HCU_VIDEO_ROW_COUNT;
+	if (pitch > s_video_pitch) pitch = s_video_pitch;
+	return (int)row * pitch - (int)slot * s_video_pitch;
+}
+
+static int video_layout_known(void) { return s_video_pitch > 0 && s_video_bottom > s_video_y0; }
+
 static int hook_video(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 {
 	sctx *c = (sctx *)user;
 	const hcu_main_menu_state *state = c->state;
 	char value[24];
-	if (is_tag(op, T_ADV_HEADER) || is_tag(op, T_ADV_HELP) || is_tag(op, T_A_BUTN) || is_tag(op, T_ACCEPT_NEW)) {
-		o->hide = 1;
-		return 1;
-	}
-	if (is_tag(op, T_CANCEL)) { set_text(c, o, "=BACK", 5); return 1; }
-	if (op->item < 0 || op->item >= (int)HCU_VIDEO_PAGE_ROWS) return 0;
-	{
-		const unsigned row = state->settings.video_top + (unsigned)op->item;
-		if (row >= HCU_VIDEO_ROW_COUNT) { o->hide = 1; return 1; }
-		if (op->kind == HCU_FE_OP_TEXT) {
-			if (op->just == HCU_FE_JUST_CENTER) {
-				hcu_menu_video_value(state, row, value, sizeof value);
-				set_text(c, o, value, (unsigned)strlen(value));
-				/* the retail value box is three letters wide: widen it around its centre */
-				o->has_bounds = 1; o->x0 = VIDEO_CENTER - 150; o->x1 = VIDEO_CENTER + 150; o->y0 = op->y0; o->y1 = op->y1;
-			} else {
-				const char *label = hcu_menu_video_label(row);
-				set_text(c, o, label, (unsigned)strlen(label));
-			}
+	unsigned row;
+	if (op->item < 0 || op->item >= (int)HCU_VIDEO_PAGE_ROWS) {
+		if (c->video_rows_only) { o->hide = 1; return 1; }
+		if (is_tag(op, T_ADV_HELP)) s_video_bottom = op->y1;
+		if (is_tag(op, T_ADV_HEADER) || is_tag(op, T_ADV_HELP) || is_tag(op, T_A_BUTN) || is_tag(op, T_ACCEPT_NEW)) {
+			o->hide = 1;
 			return 1;
 		}
-		if (op->kind == HCU_FE_OP_BITMAP && (op->flags & (HCU_FE_OPF_ARROW_LEFT | HCU_FE_OPF_ARROW_RIGHT))) {
-			int half;
+		if (is_tag(op, T_CANCEL)) { set_text(c, o, "=BACK", 5); return 1; }
+		return 0;
+	}
+	if (!c->video_rows_only && op->kind == HCU_FE_OP_TEXT && op->just != HCU_FE_JUST_CENTER) {
+		if (op->item == 0) s_video_y0 = op->y0;
+		else if (op->item == 1) s_video_pitch = op->y0 - s_video_y0;
+	}
+	row = c->video_first + (unsigned)op->item;
+	if (row >= HCU_VIDEO_ROW_COUNT) { o->hide = 1; return 1; }
+	o->dy = video_row_dy(row, (unsigned)op->item);
+	if (op->kind == HCU_FE_OP_TEXT) {
+		if (op->just == HCU_FE_JUST_CENTER) {
 			hcu_menu_video_value(state, row, value, sizeof value);
-			half = (int)hcu_menu_ui_text_width(&c->pages->ui, (unsigned)s_n.font_large, value, (unsigned)strlen(value)) / 2;
-			half -= 12;
-			if (half < 0) half = 0;
-			o->dx = (op->flags & HCU_FE_OPF_ARROW_LEFT) ? -half : half;
-			return 1;
+			set_text(c, o, value, (unsigned)strlen(value));
+			/* the retail value box is three letters wide: widen it around its centre */
+			o->has_bounds = 1; o->x0 = VIDEO_CENTER - 150; o->x1 = VIDEO_CENTER + 150; o->y0 = op->y0; o->y1 = op->y1;
+		} else {
+			const char *label = hcu_menu_video_label(row);
+			set_text(c, o, label, (unsigned)strlen(label));
 		}
+	} else if (op->kind == HCU_FE_OP_BITMAP && (op->flags & (HCU_FE_OPF_ARROW_LEFT | HCU_FE_OPF_ARROW_RIGHT))) {
+		int half;
+		hcu_menu_video_value(state, row, value, sizeof value);
+		half = (int)hcu_menu_ui_text_width(&c->pages->ui, (unsigned)s_n.font_large, value, (unsigned)strlen(value)) / 2;
+		half -= 12;
+		if (half < 0) half = 0;
+		o->dx = (op->flags & HCU_FE_OPF_ARROW_LEFT) ? -half : half;
 	}
-	return 0;
+	return 1;
 }
 
 /* ---- colour ---- */
@@ -444,18 +468,19 @@ void hcu_menu_settings_ui_draw(hcu_menu_pages *pages, const hcu_main_menu_state 
 		view.focus = (int)state->row; view.hook = hook_advanced;
 		hcu_menu_ui_draw_screen(ui, plan, vram, packet, video, HCU_MENU_SCREEN_ADVANCED_CONTROLS, &view);
 		break;
-	default: { /* VIDEO & AUDIO */
-		char position[16];
-		view.focus = (int)state->row - (int)state->settings.video_top; view.hook = hook_video;
+	default: /* VIDEO & AUDIO: every row at once, in two passes over the five item slots */
+		c.video_first = 0; c.video_rows_only = 0;
+		view.focus = state->row < HCU_VIDEO_PAGE_ROWS ? (int)state->row : -1; view.hook = hook_video;
 		hcu_menu_ui_draw_screen(ui, plan, vram, packet, video, HCU_MENU_SCREEN_ADVANCED_CONTROLS, &view);
-		/* no retail header: the title in the header's place, and where the five rows sit in the list */
+		if (video_layout_known()) {
+			c.video_first = HCU_VIDEO_PAGE_ROWS; c.video_rows_only = 1;
+			view.focus = state->row >= HCU_VIDEO_PAGE_ROWS ? (int)state->row - (int)HCU_VIDEO_PAGE_ROWS : -1;
+			hcu_menu_ui_draw_screen(ui, plan, vram, packet, video, HCU_MENU_SCREEN_ADVANCED_CONTROLS, &view);
+		}
+		/* no retail header: the title in the header's place */
 		hcu_menu_ui_draw_text(ui, vram, packet, video, (unsigned)s_n.font_large, "VIDEO & AUDIO", 13u, 64, 44, 460, 80,
 			HCU_FE_JUST_LEFT, UI_BLUE);
-		(void)snprintf(position, sizeof position, "%u / %u", state->row + 1u, (unsigned)HCU_VIDEO_ROW_COUNT);
-		hcu_menu_ui_draw_text(ui, vram, packet, video, (unsigned)s_n.font_small, position, (unsigned)strlen(position), 400,
-			230, 566, 250, HCU_FE_JUST_RIGHT, UI_BLUE);
 		break;
-	}
 	}
 }
 #endif

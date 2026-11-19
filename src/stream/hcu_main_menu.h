@@ -168,7 +168,7 @@ typedef struct hcu_menu_settings_state {
 	uint8_t edit_slot;             /* the profile slot of `edit` */
 	uint8_t creating;              /* `edit_slot` is a new profile (not present until it is saved) */
 	uint8_t delete_slot;
-	uint8_t video_top;             /* first video row shown (the page shows five at a time) */
+	uint8_t video_top;             /* first video row shown (unused: the page shows every row) */
 	uint8_t buttons_valid;         /* `buttons` holds this frame's presses (see hcu_menu_settings_buttons) */
 	uint8_t io_save_system;
 	uint16_t buttons;
