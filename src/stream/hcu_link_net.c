@@ -1,4 +1,5 @@
 #include "stream/hcu_link.h"
+#include "stream/hcu_boot_diag.h"
 
 #include <string.h>
 
@@ -12,6 +13,7 @@
 #include <netman.h>
 #include <ps2ip.h>
 #include <sbv_patches.h>
+#include <slib.h>
 #include <smod.h>
 #include <stdio.h>
 #include <tcpip.h>
@@ -108,6 +110,22 @@ static int ensure(const char *name, void *image, unsigned size)
 	if (have < 0) return -1;
 	if (have > 0) return 0;
 	return exec_module(name, image, size);
+}
+
+/* OPL's HDD mode (and its SMB and BDM-ATA modes) puts its own DEV9 driver in its disc driver and registers it as
+ * the IOP library "dev9" (1.9, the same table and version ps2sdk's dev9 exports; SMAP imports only functions OPL
+ * implements). There the game's disc is on DEV9: ps2sdk's dev9 would turn off every DEV9 device interrupt and take
+ * over the dispatcher (dev9_init), cutting the disc off (physical console, 2026-11-18: the menu hung after the
+ * loading screen, STAGE 8 "sdr entry not recorded"). OPL fakes a game's own DEV9.IRX load, but by the module name
+ * at a Sony-toolchain offset that a ps2sdk image does not match. So when the library is there, NETMAN and SMAP use
+ * it and ps2sdk's dev9 is never loaded. On a real disc there is no such library and ps2sdk's dev9 loads. */
+static int dev9_library_present(void)
+{
+	static unsigned char storage[sizeof(slib_exp_lib_t) + 64 * sizeof(void *)] __attribute__((aligned(16)));
+	slib_exp_lib_t *library = (slib_exp_lib_t *)storage;
+	if (slib_get_exp_lib("dev9", library) <= 0) return 0;
+	printf("HALO_PS2_LOCAL link-net dev9-shared version=%04x\n", (unsigned)library->version);
+	return 1;
 }
 
 static int prepare_loader(void)
@@ -311,19 +329,21 @@ int hcu_link_net_prepare(void)
 	/* Load the drivers before the menu's audio client is running. Doing this
 	 * later, from the menu thread, has been leaving SMAP inside its link
 	 * setup and the screen stops redrawing. */
+	int result;
 	if (s_lwip_ready) return 0;
+	/* boot diagnostics: a hang here names its step on the failure screen */
+	hcu_boot_diag_note("net dev9", 0, 0, 0);
 	if (prepare_loader() ||
-		ensure("dev9", hcu_net_dev9_start, hcu_net_dev9_size) ||
-		ensure("Network_Manager", hcu_net_netman_start, hcu_net_netman_size) ||
-		ensure("SMAP_driver", hcu_net_smap_start, hcu_net_smap_size) ||
-		bring_lwip())
+		(!dev9_library_present() && ensure("dev9", hcu_net_dev9_start, hcu_net_dev9_size)))
 		return -1;
-	return 0;
-}
-
-int hcu_link_net_drivers_loaded(void)
-{
-	return s_lwip_ready;
+	hcu_boot_diag_note("net netman", 0, 0, 0);
+	if (ensure("Network_Manager", hcu_net_netman_start, hcu_net_netman_size)) return -1;
+	hcu_boot_diag_note("net smap", 0, 0, 0);
+	if (ensure("SMAP_driver", hcu_net_smap_start, hcu_net_smap_size)) return -1;
+	hcu_boot_diag_note("net lwip", 0, 0, 0);
+	result = bring_lwip();
+	hcu_boot_diag_note("net ready", (unsigned)result, 0, 0);
+	return result ? -1 : 0;
 }
 
 int hcu_link_net_start(const char *host, unsigned port)
@@ -401,7 +421,7 @@ void hcu_link_net_pump(void)
 	switch (s_phase) {
 	case PHASE_MODULES:
 		if (prepare_loader() ||
-			ensure("dev9", hcu_net_dev9_start, hcu_net_dev9_size) ||
+			(!dev9_library_present() && ensure("dev9", hcu_net_dev9_start, hcu_net_dev9_size)) ||
 			ensure("Network_Manager", hcu_net_netman_start, hcu_net_netman_size) ||
 			ensure("SMAP_driver", hcu_net_smap_start, hcu_net_smap_size)) {
 			fail("THE NETWORK DID NOT START");
@@ -496,8 +516,6 @@ void hcu_link_net_stop(void) {}
 int hcu_link_net_failed(void) { return 0; }
 
 int hcu_link_net_up(void) { return 0; }
-
-int hcu_link_net_drivers_loaded(void) { return 0; }
 
 void hcu_link_net_pump_until_address(void) {}
 

@@ -330,9 +330,7 @@ void hcu_telemetry_service(void)
 	if (!s_ready) return;
 	t0 = TELEMETRY_NOW();
 	if (!s_net_up) {
-		/* Telemetry never loads the network drivers itself (that touches DEV9, which under OPL's HDD
-		 * mode carries the disc: hcu_main.c); it waits for an online match to have loaded them. */
-		if (!hcu_link_net_up() && hcu_link_net_drivers_loaded()) hcu_link_net_pump_until_address();
+		if (!hcu_link_net_up()) hcu_link_net_pump_until_address();
 		if (hcu_link_net_up() && (s_fd >= 0 || open_socket() == 0)) {
 			s_net_up = 1;
 			hcu_tw_push_event(&s_ring, t0, HCU_TW_EVENT_NET, 1, 0);
