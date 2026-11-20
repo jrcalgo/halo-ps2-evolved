@@ -77,6 +77,31 @@ int hcu_render_objects_find_model(const hcu_render_objects_model *models, uint32
 	return proxy;
 }
 
+static float s_far_standin_app;
+void hcu_render_objects_set_far_standin(float apparent) { s_far_standin_app = apparent > 0.0f ? apparent : 0.0f; }
+float hcu_render_objects_far_standin(void) { return s_far_standin_app; }
+
+/* The resident stand-in of the full model `slot` when the object covers less of the screen than the far stand-in
+ * threshold, else `slot`. Bipeds keep their full model. */
+static int far_standin_slot(const hcu_render_objects_model *models, uint32_t model_count, int slot,
+	const halo_ps2_frame_view *v, const halo_ps2_frame_object *o, uint32_t resource_id)
+{
+	float dx, dy, dz, dist, tan_half, app;
+	uint32_t i;
+	if (!(s_far_standin_app > 0.0f) || models[slot].proxy || o->type == HCU_OBJECTS_TYPE_BIPED) return slot;
+	dx = o->world.position[0] - v->camera.position[0];
+	dy = o->world.position[1] - v->camera.position[1];
+	dz = o->world.position[2] - v->camera.position[2];
+	dist = sqrtf(dx * dx + dy * dy + dz * dz);
+	tan_half = tanf(v->camera.vertical_field_of_view * 0.5f);
+	if (!(tan_half > 0.02f && tan_half < 20.0f)) tan_half = 1.0f;
+	app = (o->render_radius > 0.0f ? o->render_radius : 1.0f) / ((dist > 0.25f ? dist : 0.25f) * tan_half);
+	if (app >= s_far_standin_app) return slot;
+	for (i = 0; i < model_count && i < HCU_OBJECTS_MAX_MODELS; i++)
+		if (models[i].loaded && models[i].proxy && models[i].resource_id == resource_id) return (int)i;
+	return slot;
+}
+
 /* CE's render_object_list() skips the local first-person biped and, on that
  * branch, does not descend into its child object list. The parent snapshot is
  * flat, so apply the same per-view rule to attached descendants before model
@@ -635,6 +660,11 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 			if (slot >= 0 && (uint32_t)slot >= model_count) slot = -1;
 			if (slot < 0) slot = hcu_render_objects_find_model(models, model_count, r->id);
 		if (slot < 0) { counters->model_misses++; counters->failures++; continue; }
+		/* the prepare step may already have chosen the stand-in; count every stand-in drawn while its full model is
+		 * resident */
+		slot = far_standin_slot(models, model_count, slot, v, o, r->id);
+		if (models[slot].proxy && hcu_render_objects_find_model(models, model_count, r->id) != slot)
+			counters->far_standins++;
 		if (o->palette_count > 0 && (uint32_t)o->palette_first + o->palette_count > snap->palette_count) {
 			counters->failures++;
 			continue;
@@ -1664,6 +1694,9 @@ static void prepare_snapshot(const halo_ps2_frame_snapshot *snap)
 		if (o->resource_slot >= snap->resource_count) continue;
 		r = &snap->resources[o->resource_slot];
 		slot = hcu_render_objects_find_model(s_meta, s_slot_count, r->id);
+		/* the slot selection will draw: a far stand-in in a one-view frame (several views may disagree) */
+		if (slot >= 0 && snap->view_count == 1u)
+			slot = far_standin_slot(s_meta, s_slot_count, slot, &snap->views[0], o, r->id);
 		if (slot < 0 || (uint32_t)slot >= HCU_OBJECTS_PREPARED_SLOTS || !s_prepared->slot[slot].valid) continue;
 		p->slot = (uint16_t)slot; p->resource_id = r->id; p->generation = o->id.generation;
 		p->root = mat_from_snapshot(&o->world);
@@ -2827,6 +2860,13 @@ void hcu_render_objects_lod_tick(float frame_ms)
 	 * (a first-use model, bitmap or sound), not a steady cost, and would hold the detail down for two seconds. */
 	if (frame_ms >= 90.0f) return;
 	lodctl_frame(&s_world_lod, frame_ms, 0);
+	{
+		/* Each governor level lets a larger object take its stand-in: level 1 at a radius of about 10 lines of 480
+		 * (the size below which the full model is not even loaded), up to about 24 lines at level 4. */
+		static const float far_standin[5] = { 0.0f, 0.04f, 0.06f, 0.08f, 0.10f };
+		const unsigned level = (unsigned)s_world_lod.level;
+		hcu_render_objects_set_far_standin(far_standin[level < 5u ? level : 4u]);
+	}
 }
 
 /* How far the frame-time governor has stepped down (0 = full detail .. 4). It lowers the first-person model's level of
@@ -5455,6 +5495,7 @@ void hcu_render_objects_view_end(uint32_t view, hcu_render_objects_view_stats *o
 	s_totals.failures += s_view_counters.failures;
 	s_totals.model_hits += s_view_counters.model_hits;
 	s_totals.model_misses += s_view_counters.model_misses;
+	s_totals.far_standins += s_view_counters.far_standins;
 	s_totals.texture_hits += s_view_counters.texture_hits;
 	s_totals.texture_misses += s_view_counters.texture_misses;
 	s_totals.first_person_draws += s_view_counters.first_person_draws;
@@ -5498,6 +5539,7 @@ void hcu_render_objects_view_end(uint32_t view, hcu_render_objects_view_stats *o
 	s_view_counters.unique_bipeds = s_view_counters.unique_vehicles = 0;
 	s_view_counters.unique_weapons = s_view_counters.drawn_identity_overflow = 0;
 	s_view_counters.model_hits = s_view_counters.model_misses = 0;
+	s_view_counters.far_standins = 0;
 	s_view_counters.texture_hits = s_view_counters.texture_misses = 0;
 	s_view_counters.first_person_draws = 0;
 	s_view_counters.first_person_model_hits = s_view_counters.first_person_model_misses = 0;

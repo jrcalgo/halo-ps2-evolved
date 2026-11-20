@@ -153,6 +153,8 @@ enum {
     HCU_TW_COUNTER_SNAP_FX_REQUESTS,
     HCU_TW_COUNTER_SNAP_PARTICLE_ROOTS,
     HCU_TW_COUNTER_SNAP_FX_DROPPED,
+    HCU_TW_COUNTER_FAR_STANDINS,   /* full models drawn as their stand-in (far, small, frames running long) */
+    HCU_TW_COUNTER_WORLD_LOD_LEVEL,/* frame-time governor level (0 full detail .. 4) */
     HCU_TW_COUNTER_FIELDS
 };
 

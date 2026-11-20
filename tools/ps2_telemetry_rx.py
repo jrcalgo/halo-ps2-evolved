@@ -68,7 +68,7 @@ SPIKE_PHASES = {1: "work", 2: "present", 3: "outside"}
 COUNTER_FIELDS = ("frame", "objects_drawn", "triangles", "fx_drawn", "effects_selected", "model_misses",
                   "texture_misses", "voices_active", "voices_refused", "disc_bytes", "disc_cycles",
                   "snap_objects", "snap_effects", "snap_decals", "snap_fx_requests", "snap_particle_roots",
-                  "snap_fx_dropped")
+                  "snap_fx_dropped", "far_standins", "world_lod_level")
 CONTEXT_FIELDS = ("frame", "flags", "vitals", "map", "yaw_mdeg", "pitch_mdeg", "x_cm", "y_cm")
 HUD_DEFER_REASONS = ("radar_capacity", "radar_other", "radar_unbracketed", "quad_space", "leases", "text_busy",
                      "text_capacity", "texture_cache")

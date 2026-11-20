@@ -201,6 +201,7 @@ typedef struct {
 	uint32_t fx_source_calls, fx_source_read_bytes, fx_resident_hits, fx_resident_misses;
 	uint32_t sky_drawn;                  /* C3.6: sky model passes drawn (loaded model, per view) */
 	uint32_t sky_misses;                 /* C3.6: sky model configured but not resident this view */
+	uint32_t far_standins;               /* full models drawn as their stand-in: small on screen while frames run long */
 } hcu_render_objects_counters;
 
 /* Record a draw only after obj_render_pass emits one or more geometry batches. Counts every successful
@@ -223,6 +224,12 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 	const hcu_render_objects_model *models, uint32_t model_count,
 	hcu_render_object_draw *out, uint32_t capacity, uint32_t *count,
 	hcu_render_objects_counters *counters);
+/* Far stand-ins: a non-biped object smaller on screen than `apparent` (its render radius over distance times the tangent
+ * of half the vertical field of view: the share of half the screen height it covers) draws its resident low-detail
+ * stand-in instead of its full model. 0 (the default) never swaps. The frame-time governor raises it while frames run
+ * long, so a view down a whole map costs fewer triangles without dropping any object (no pop-in). */
+void hcu_render_objects_set_far_standin(float apparent);
+float hcu_render_objects_far_standin(void);
 /* Shared by selection and residency so hidden or camera-local objects do not
  * displace models that this view can actually draw. */
 int hcu_render_objects_object_visible_in_view(const halo_ps2_frame_snapshot *snap,

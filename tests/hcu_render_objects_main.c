@@ -1304,6 +1304,53 @@ static int test_bipeds_survive_full_draw_list(void)
 	return 0;
 }
 
+
+/* Far stand-ins: with a threshold set, a small far non-biped draws its resident stand-in, a near one and every biped keep
+ * the full model; the default (0) never swaps. Synthetic objects have no render radius (1 unit is assumed): at a vertical
+ * field of view of 1 radian an object 80 units out covers 0.023 of half the screen, one 10 units out 0.18. */
+static int test_far_standins(void)
+{
+	halo_ps2_frame_snapshot s;
+	hcu_render_objects_model m[4];
+	hcu_render_object_draw draw[HCU_OBJECTS_MAX_DRAW];
+	hcu_render_objects_counters c;
+	hcu_render_synthetic_object object;
+	const float x[3] = { 10.0f, 80.0f, 80.0f };
+	uint32_t i, n = 0;
+	int slot_of[3];
+	CHECK(hcu_render_synthetic_begin(&s, 3u, 3u, 1u) == 0);
+	CHECK(hcu_render_synthetic_view(&s, 0, &kcam) == 0);
+	for (i = 0; i < 3u; ++i) {
+		memset(&object, 0, sizeof object);
+		object.resource_id = i == 2u ? 100u : 200u;
+		object.definition_index = 3000u + i;
+		object.type = i == 2u ? HCU_OBJECTS_TYPE_VEHICLE : HCU_OBJECTS_TYPE_SCENERY;
+		object.world = mat_at(x[i], 0.0f, 0.0f);
+		CHECK(hcu_render_synthetic_object_add(&s, 0, i, &object) == 0);
+	}
+	memset(m, 0, sizeof m);
+	m[0].resource_id = 200; m[0].loaded = 1;
+	m[1].resource_id = 100; m[1].loaded = 1;
+	m[2].resource_id = 200; m[2].loaded = 1; m[2].proxy = 1;
+	m[3].resource_id = 100; m[3].loaded = 0; m[3].proxy = 1;   /* the vehicle's stand-in is not resident */
+	hcu_render_objects_set_far_standin(0.0f);
+	memset(&c, 0, sizeof c);
+	CHECK(hcu_render_objects_select(&s, 0, m, 4u, draw, HCU_OBJECTS_MAX_DRAW, &n, &c) == 0);
+	CHECK(n == 3u && c.far_standins == 0u);
+	for (i = 0; i < n; ++i) CHECK(!m[draw[i].slot].proxy);
+	hcu_render_objects_set_far_standin(0.04f);
+	memset(&c, 0, sizeof c);
+	CHECK(hcu_render_objects_select(&s, 0, m, 4u, draw, HCU_OBJECTS_MAX_DRAW, &n, &c) == 0);
+	CHECK(n == 3u);
+	for (i = 0; i < 3u; ++i) slot_of[i] = -1;
+	for (i = 0; i < n; ++i) slot_of[draw[i].object_index] = draw[i].slot;
+	CHECK(slot_of[0] == 0 && slot_of[1] == 2 && slot_of[2] == 1);   /* near full, far stand-in, no stand-in: full */
+	CHECK(c.far_standins == 1u);
+	CHECK(draw[0].resource_id == 200u || draw[0].resource_id == 100u);
+	hcu_render_objects_set_far_standin(0.0f);
+	return 0;
+}
+
 int main(void)
 {
 #if defined(HCU_RENDER_OBJECTS_EE) && ((defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || (defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE))
@@ -1334,6 +1381,7 @@ int main(void)
 	if (test_actual_boulder_bound_frustum()) return 19;
 	if (test_find_model_prefers_full_over_proxy()) return 20;
 	if (test_bipeds_survive_full_draw_list()) return 21;
+	if (test_far_standins()) return 22;
 	printf("hcu_render_objects tests passed\n");
 	return 0;
 }
