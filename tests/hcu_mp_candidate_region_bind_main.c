@@ -52,7 +52,7 @@ static void report_and_check_real_regions(void)
 	assert(texture_base == (uintptr_t)layout.guards[2] + MEM_LAYOUT_V2_GUARD_BYTES);
 	assert((uintptr_t)bsp->base % 16u == 0 && texture_base % 16u == 0);
 	assert(texture_base - bsp_end == MEM_LAYOUT_V2_GUARD_BYTES);
-	assert(bsp->cap == 6291456u && texture->cap == 6815744u);
+	assert(bsp->cap == 6291456u && texture->cap == 8380416u);
 	/* Aligned candidate spans could fit in the raw combined extent, but the
 	 * map span crosses the current_bsp post-guard and borrows texture bytes.
 	 * Production guarded arenas must not be treated as one span without an
@@ -85,7 +85,8 @@ typedef struct candidate_guarded_layout {
 	arena_t checkpoint;
 	arena_t audio;
 	arena_t frame_scratch;
-	uint8_t *guards[10];
+	arena_t online_link;
+	uint8_t *guards[12];
 	uint8_t guard_count;
 	uint8_t *base;
 	uint8_t *end;
@@ -116,13 +117,13 @@ static void check_candidate_guards(const candidate_guarded_layout *candidate,
 static void build_candidate_guarded_layout(candidate_guarded_layout *candidate)
 {
 	static const size_t region_bytes[MEM_LAYOUT_V2_REGION_COUNT] = {
-		6815744u, 6291456u, 6815744u, 2621440u, 1179648u,
-		1572864u, 524288u, 524288u, 393216u
+		7471104u, 6291456u, 8380416u, 2621440u, 1179648u,
+		1572864u, 8192u, 524288u, 393216u, 202112u
 	};
 	static const char *region_names[MEM_LAYOUT_V2_REGION_COUNT] = {
 		"resident_gameplay", "current_bsp+texture_cache",
 		"texture_cache_view", "dynamic_simulation", "dma_commands",
-		"streaming", "checkpoint", "audio", "frame_scratch"
+		"streaming", "checkpoint", "audio", "frame_scratch", "online_link"
 	};
 	arena_t backing;
 	uint8_t *initial_guard;
@@ -174,13 +175,14 @@ static void build_candidate_guarded_layout(candidate_guarded_layout *candidate)
 			case MEM_LAYOUT_V2_CHECKPOINT: target = &candidate->checkpoint; break;
 			case MEM_LAYOUT_V2_AUDIO: target = &candidate->audio; break;
 			case MEM_LAYOUT_V2_FRAME_SCRATCH: target = &candidate->frame_scratch; break;
+			case MEM_LAYOUT_V2_ONLINE_LINK: target = &candidate->online_link; break;
 			default: assert(0); break;
 			}
 			arena_init(target, region_names[i], base, bytes);
 		}
 	}
 	candidate->end = backing.base + backing.used;
-	assert(candidate->guard_count == 9);
+	assert(candidate->guard_count == 10);
 	assert((uintptr_t)candidate->tag.base % 16u == 0);
 	assert((uintptr_t)candidate->bsp.base % 16u == 0);
 	assert((uintptr_t)candidate->texture.base % 16u == 0);

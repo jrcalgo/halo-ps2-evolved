@@ -142,7 +142,7 @@ static void bind_parent_layout_regions(void)
 	assert(mem_layout_v2_get(&layout, MEM_LAYOUT_V2_CURRENT_BSP)->used ==
 		2u * 1024u * 1024u);
 	assert(physical_memory_get_texture_cache_base_address() != NULL);
-	assert(physical_memory_get_texture_cache_size() == 6815744u);
+	assert(physical_memory_get_texture_cache_size() == 8380416u);
 	assert(physical_memory_get_sound_cache_base_address() != NULL);
 	assert(physical_memory_get_sound_cache_size() == 524288u);
 	assert(physical_memory_get_malloc_arena_size() == 2621440u);
@@ -178,11 +178,11 @@ static void bind_parent_layout_regions(void)
 	 * carves only the remaining budget from the boot backing allocation. */
 	arena_init(&backing, "parent-v2-charged", parent_layout_storage,
 		MEM_LAYOUT_V2_BYTES - 2056200u + 64u);
-	assert(mem_layout_v2_init_charged(&layout, &backing, 6815745u) != 0);
+	assert(mem_layout_v2_init_charged(&layout, &backing, 7471105u) != 0);
 	assert(backing.used == 0);
 	assert(mem_layout_v2_init_charged(&layout, &backing, 2056200u) == 0);
 	resident = mem_layout_v2_get(&layout, MEM_LAYOUT_V2_RESIDENT_GAMEPLAY);
-	assert(resident->cap == 6815744u - 2056200u);
+	assert(resident->cap == 7471104u - 2056200u);
 	assert(hcu_memory_bind_parent_v2(&layout, 2u * 1024u * 1024u) == 0);
 	physical_memory_allocate();
 	assert(physical_memory_ready());

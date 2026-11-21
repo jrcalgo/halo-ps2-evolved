@@ -624,6 +624,16 @@ static int test_residency_policy(void)
 		CHECK(hcu_render_objects_residency_rank_victim_ok(1, 2u, 1u, 0, 0u, &refused) == 0 && refused == 1);  /* fence */
 		CHECK(hcu_render_objects_residency_rank_victim_ok(0, 2u, 1u, 1, 0u, &refused) == 0 && refused == 1);  /* not loaded */
 	}
+	/* No-churn victim tiers: nothing in view goes unless it is far and has a resident stand-in; a model out of
+	 * view is held 60 frames after it was last drawn. */
+	CHECK(hcu_render_objects_residency_victim_tier(1, 0u, 0.50f, 1, 0) == -1);       /* near, in view */
+	CHECK(hcu_render_objects_residency_victim_tier(1, 0u, 0.05f, 0, 0) == -1);       /* far but no stand-in */
+	CHECK(hcu_render_objects_residency_victim_tier(1, 0u, 0.05f, 1, 0) == 2);        /* far, stand-in resident */
+	CHECK(hcu_render_objects_residency_victim_tier(1, 0u, HCU_OBJECTS_EVICT_FAR_APP, 1, 0) == -1);
+	CHECK(hcu_render_objects_residency_victim_tier(0, 59u, 0.0f, 0, 0) == -1);       /* drawn under 2 s ago */
+	CHECK(hcu_render_objects_residency_victim_tier(0, 60u, 0.0f, 0, 0) == 0);        /* behind camera, large */
+	CHECK(hcu_render_objects_residency_victim_tier(0, 60u, 0.0f, 0, 1) == 1);        /* behind camera, small */
+	CHECK(hcu_render_objects_residency_victim_tier(0, 0xFFFFFFFFu, 0.0f, 0, 0) == 0); /* never drawn */
 	/* An individually oversized model is a real pool refusal, not an eviction attempt. */
 	CHECK(hcu_render_objects_pool_request_fits(1024, 2048));
 	CHECK(!hcu_render_objects_pool_request_fits(2049, 2048));

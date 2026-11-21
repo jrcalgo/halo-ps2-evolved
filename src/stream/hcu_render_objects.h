@@ -338,6 +338,14 @@ int hcu_render_objects_residency_victim_ok(int loaded, int referenced_this_frame
  * (larger rank) when the pool has no room. Entries this frame does not reference rank HCU_OBJECTS_RANK_UNUSED,
  * so they are displaced first. The fence and pin rules are the same as hcu_render_objects_residency_victim_ok. */
 #define HCU_OBJECTS_RANK_UNUSED 4u
+/* No-churn victim tiers (2026-11-21). An in-view model is a victim only when it is smaller on screen than
+ * HCU_OBJECTS_EVICT_FAR_APP and its stand-in is resident (tier 2; it then draws as the stand-in). A model out of view
+ * stays for 60 frames after it was last drawn, then is tier 0 (large) or tier 1 (small, at most 64 KiB). Lower tiers
+ * go first; -1 = keep. frames_since_drawn is 0xFFFFFFFF for a model never drawn. */
+#define HCU_OBJECTS_EVICT_FAR_APP 0.08f
+#define HCU_OBJECTS_EVICT_HOLD_FRAMES 60u
+int hcu_render_objects_residency_victim_tier(int in_view, uint32_t frames_since_drawn, float apparent,
+	int standin_resident, int small);
 int hcu_render_objects_residency_rank_victim_ok(int loaded, uint32_t victim_rank, uint32_t requester_rank,
 	int fence_observed, uint32_t pins, uint32_t *evict_refused_pinned);
 /* Pre-admission is allowed only with no bank readers/owned pin and a completed prior cache-use fence.

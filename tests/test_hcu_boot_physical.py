@@ -15,15 +15,16 @@ from test_hcu_boot import (failed_guest_evidence, guest_fault_after_marker,
 
 
 CAPS = {
-    "resident_gameplay": 6815744 - 2114532,
+    "resident_gameplay": 7471104 - 2114532,
     "current_bsp": 6291456,
-    "texture_cache": 6815744,
+    "texture_cache": 8380416,
     "dynamic_simulation": 2621440,
     "dma_commands": 1179648,
     "streaming": 1572864,
-    "checkpoint": 524288,
+    "checkpoint": 8192,
     "audio": 524288,
     "frame_scratch": 393216,
+    "online_link": 202112,
 }
 
 
@@ -44,28 +45,28 @@ def kernel_markers(stack=0x01FE0000):
     return (f"HALO_PS2_LOCAL kernel-stack base=0x{stack:x} size=131072 "
             f"end=0x{stack + 131072:x}\n"
             "HALO_PS2_LOCAL kernel-reservation low=0x0 low_bytes=1048576 "
-            "high=0x1f80000 high_bytes=524288 reserve=0x1ce0000 "
-            "reserve_bytes=2752512")
+            "high=0x1f80000 high_bytes=524288 reserve=0x1e00000 "
+            "reserve_bytes=1572864")
 
 
 def test_guest_placement_marker_proves_nonoverlap():
     boot = 0x004FC900
     end = boot + sum(CAPS.values())
     log = ("HALO_PS2_LOCAL memory-physical elf_end=0x4f0288 "
-           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1ce0000 "
+           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1e00000 "
            "allocator_gap=284\n" + arena_markers(boot) + "\n" +
            kernel_markers())
     evidence = physical_memory_evidence(log)
     assert evidence["nonoverlapping"] is True
-    assert evidence["headroom_bytes"] == 0x1ce0000 - end
+    assert evidence["headroom_bytes"] == 0x1e00000 - end
     assert evidence["allocator_gap_bytes"] == 284
     assert evidence["arenas_complete_and_valid"]
-    assert len(evidence["arenas"]) == 9
+    assert len(evidence["arenas"]) == 10
 
 
 def test_guest_placement_marker_rejects_reserve_overlap():
     log = ("HALO_PS2_LOCAL memory-physical elf_end=0x4f0288 "
-           "boot=0x4f04a0 boot_end=0x1ce1000 reserve=0x1ce0000 "
+           "boot=0x4f04a0 boot_end=0x1e01000 reserve=0x1e00000 "
            "allocator_gap=100\n" + arena_markers(0x4f04a0) + "\n" +
            kernel_markers())
     assert physical_memory_evidence(log)["nonoverlapping"] is False
@@ -76,7 +77,7 @@ def test_guest_placement_rejects_missing_or_overlapping_arena_records():
     boot = 0x004FC900
     end = boot + sum(CAPS.values())
     marker = (f"HALO_PS2_LOCAL memory-physical elf_end=0x4f0288 "
-              f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1ce0000 "
+              f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1e00000 "
               "allocator_gap=284\n")
     suffix = "\n" + kernel_markers()
     assert not physical_memory_evidence(
@@ -95,7 +96,7 @@ def test_later_guest_halt_retains_m1_boundary_and_physical_evidence():
     end = boot + sum(CAPS.values())
     log = ("HALO_PS2_LOCAL game-initialize-done\n"
            f"HALO_PS2_LOCAL memory-physical elf_end=0x4f0288 "
-           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1ce0000 "
+           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1e00000 "
            "allocator_gap=284\n" + arena_markers(boot) + "\n" + kernel_markers() + "\n"
            "HALO_PS2_LOCAL m1-ui-map-request\n"
            "HALO_PS2_LOCAL halt missing-bsp\n")
@@ -142,9 +143,9 @@ def test_guest_physical_intervals_are_bound_to_exact_linked_image(tmp_path):
     end = boot + sum(CAPS.values())
     elf_end = 0x004FC800
     log = (f"HALO_PS2_LOCAL memory-physical elf_end=0x{elf_end:x} "
-           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1ce0000 "
+           f"boot=0x{boot:x} boot_end=0x{end:x} reserve=0x1e00000 "
            f"allocator_gap={boot - elf_end}\n" + arena_markers(boot) + "\n" +
-           kernel_markers() + "\nHALO_PS2_LOCAL memory-ready canaries=10\n")
+           kernel_markers() + "\nHALO_PS2_LOCAL memory-ready canaries=11\n")
     physical = physical_memory_evidence(log)
     elf = tmp_path / "machine.elf"
     elf.write_bytes(b"synthetic ELF identity")

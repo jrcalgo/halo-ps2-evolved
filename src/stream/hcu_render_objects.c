@@ -464,6 +464,15 @@ int hcu_render_objects_residency_may_evict(int loaded, int referenced_this_frame
 	return loaded && !referenced_this_frame && fence_observed == 1;
 }
 
+int hcu_render_objects_residency_victim_tier(int in_view, uint32_t frames_since_drawn, float apparent,
+	int standin_resident, int small)
+{
+	if (in_view)
+		return apparent < HCU_OBJECTS_EVICT_FAR_APP && standin_resident ? 2 : -1;
+	if (frames_since_drawn < HCU_OBJECTS_EVICT_HOLD_FRAMES) return -1;
+	return small ? 1 : 0;
+}
+
 int hcu_render_objects_residency_victim_ok(int loaded, int referenced_this_frame,
 	int fence_observed, uint32_t pins, uint32_t *evict_refused_pinned)
 {
@@ -1566,9 +1575,10 @@ static uint8_t s_full_proxy[HCU_OBJECTS_MAX_MODELS];   /* table index of a full 
  * the high values; this orders the full-detail loads and the evictions, and a model too small on screen to tell from its
  * stand-in is not upgraded. 0 = not referenced. */
 static float s_slot_app[HCU_OBJECTS_MAX_MODELS];
-/* Below this share of half the screen height (a radius of about 10 pixels at 480 lines) the stand-in is drawn where a full
- * model is not resident; closer, larger or more zoomed-in objects load the full model. */
-#define OBJ_UPGRADE_MIN_APP 0.04f
+/* Below this share of half the screen height (a radius of about 20 pixels at 480 lines) the stand-in is drawn where a full
+ * model is not resident; closer, larger or more zoomed-in objects load the full model. It matches the first far stand-in
+ * level, so the governor never asks for a full model it would then not draw. */
+#define OBJ_UPGRADE_MIN_APP HCU_OBJECTS_EVICT_FAR_APP
 static tex_source_t s_src_total;
 static int s_installed;
 
@@ -2282,39 +2292,46 @@ static void entry_evict(uint32_t i)
 	s_res.resident--;
 }
 
-#define OBJ_EVICT_HYSTERESIS_FRAMES 8u
+/* A model that left the view keeps its bytes for about two seconds (60 frames at 30 FPS): turning back, or an object
+ * that steps out of view for a moment, must not cost a reload. Was 8 frames; Blood Gulch frames that loaded or evicted
+ * a model ran long 25% of the time (2026-11-21). */
+#define OBJ_EVICT_HYSTERESIS_FRAMES HCU_OBJECTS_EVICT_HOLD_FRAMES
 /* Models of at most this many pool bytes are "small": evicted last (entry_request) and loaded ahead of need
  * (world_prefetch). Blood Gulch's scenery, pickups and loose weapons are all under it. */
 #define OBJ_STICKY_BYTES 65536u
 
-/* An entry that left the visible set keeps its bytes for eight more frames. */
-static int slot_hysteresis_holds(const obj_slot *s, int referenced, uint32_t frame)
-{
-	if (referenced || !s || s->last_used == 0u) return 0;
-	return frame < s->last_used + OBJ_EVICT_HYSTERESIS_FRAMES;
-}
-
-/* Among victims of one rank: a referenced model that looks smaller on screen goes first (the far one), then the least
+/* Among victims of one tier and rank: the one that looks smaller on screen goes first (the far one), then the least
  * recently used. */
 static int slot_farther_victim(uint32_t v, uint32_t best)
 {
-	if (s_slot_rank[v] != HCU_OBJECTS_RANK_UNUSED && s_slot_app[v] != s_slot_app[best])
+	if (s_slot_app[v] != s_slot_app[best])
 		return s_slot_app[v] < s_slot_app[best];
 	return s_slots[v].last_used < s_slots[best].last_used;
 }
 
-/* Rank and pin rules match hcu_render_objects_residency_rank_victim_ok. The fence is per slot:
- * bytes in the unobserved kick stay, and a slot that just left the visible set stays too. */
-static int slot_victim_ok(uint32_t v, uint32_t requester_rank, uint32_t frame, uint32_t *refused_pinned)
+/* Which victim tier slot v is in for a request of requester_rank, or -1 when it must stay: see
+ * hcu_render_objects_residency_victim_tier. "In view" is this frame's need set (an idle first-person model carries
+ * rank 2 without being in view). Rank, fence and pin rules are unchanged. *fence_blocked is set when only the
+ * fence kept an otherwise eligible slot. */
+static int slot_victim_tier(uint32_t v, uint32_t requester_rank, uint32_t frame, uint32_t *refused_pinned,
+	int *fence_blocked)
 {
-	int referenced;
-	if (v >= s_slot_count || !s_slots[v].loaded || s_slot_rank[v] <= requester_rank) return 0;
+	const obj_slot *s;
+	int referenced, in_view, tier, standin;
+	uint32_t since;
+	if (v >= s_slot_count || !s_slots[v].loaded || s_slot_rank[v] <= requester_rank) return -1;
+	s = &s_slots[v];
 	referenced = s_slot_rank[v] != HCU_OBJECTS_RANK_UNUSED;
-	if (slot_hysteresis_holds(&s_slots[v], referenced, frame)) return 0;
-	if (!slot_evict_fence_ok(v, referenced)) return 0;
-	if (s_slot_pins[v] == 0u) return 1;
+	in_view = s_need_pin_valid && s_need_pin[v];
+	since = s->last_used == 0u ? 0xFFFFFFFFu : (frame + 1u > s->last_used ? frame + 1u - s->last_used : 0u);
+	standin = s_full_proxy[v] != OBJ_NONE8 && s_slots[s_full_proxy[v]].loaded;
+	tier = hcu_render_objects_residency_victim_tier(in_view, since, s_slot_app[v], standin,
+		s->pool_size <= OBJ_STICKY_BYTES);
+	if (tier < 0) return -1;
+	if (!slot_evict_fence_ok(v, referenced)) { if (fence_blocked) *fence_blocked = 1; return -1; }
+	if (s_slot_pins[v] == 0u) return tier;
 	if (refused_pinned) (*refused_pinned)++;
-	return 0;
+	return -1;
 }
 
 static void job_abandon(void)
@@ -2374,14 +2391,8 @@ static void entry_request(const hcu_asset_profile_view *view, uint32_t i, uint32
 		/* Evict only when the victims can make room: free bytes plus every eligible victim must cover the request,
 		 * so a request that cannot fit never costs a resident entry a reload. */
 		reclaim = s_res.pool_bytes - s_res.pool_used;
-		for (v = 0; v < s_slot_count; v++) {
-			int referenced = s_slot_rank[v] != HCU_OBJECTS_RANK_UNUSED;
-			if (!s_slots[v].loaded || s_slot_rank[v] <= rank) continue;
-			if (slot_hysteresis_holds(&s_slots[v], referenced, frame)) continue;
-			if (!slot_evict_fence_ok(v, referenced)) { blocked_by_fence = 1; continue; }
-			if (s_slot_pins[v] != 0u) continue;
-			reclaim += s_slots[v].pool_size;
-		}
+		for (v = 0; v < s_slot_count; v++)
+			if (slot_victim_tier(v, rank, frame, NULL, &blocked_by_fence) >= 0) reclaim += s_slots[v].pool_size;
 		if (reclaim < need) {
 			if (blocked_by_fence && reclaim == s_res.pool_bytes - s_res.pool_used) {
 				pool_event_record(3u, s, need, s_res.pool_bytes - s_res.pool_used);
@@ -2394,15 +2405,23 @@ static void entry_request(const hcu_asset_profile_view *view, uint32_t i, uint32
 		}
 		best = OBJ_NONE;
 		reclaim = s_res.pool_bytes - s_res.pool_used;
-		/* Pass 0 spares the small unreferenced models (scenery, pickups, ground weapons): they cost a whole sliced
-		 * load each and show as pop-in when they return, while one large idle model frees as much as many of them.
-		 * Pass 1 takes them only when nothing else can make room. */
-		for (pass = 0; pass < 2u && best == OBJ_NONE; pass++)
-			for (v = 0; v < s_slot_count; v++)
-				if (slot_victim_ok(v, rank, frame, &s_res.evict_refused_pinned) &&
-					!(pass == 0u && s_slot_rank[v] == HCU_OBJECTS_RANK_UNUSED && s_slots[v].pool_size <= OBJ_STICKY_BYTES) &&
-					(best == OBJ_NONE || s_slot_rank[v] > s_slot_rank[best] ||
-					 (s_slot_rank[v] == s_slot_rank[best] && slot_farther_victim(v, best)))) best = v;
+		/* Tier 0: large models out of view for two seconds. Tier 1: small ones (scenery, pickups, ground weapons),
+		 * which cost a whole sliced load each and pop in when they return. Tier 2: in-view models too small on screen
+		 * to tell from their resident stand-in, which then draw as it. Nothing else in view is a victim. Within a
+		 * tier the least important rank goes first, then the farthest, then the least recently used. */
+		{
+			int best_tier = 3;
+			for (v = 0; v < s_slot_count; v++) {
+				const int tier = slot_victim_tier(v, rank, frame, &s_res.evict_refused_pinned, NULL);
+				if (tier < 0) continue;
+				if (best == OBJ_NONE || tier < best_tier ||
+					(tier == best_tier && (s_slot_rank[v] > s_slot_rank[best] ||
+					 (s_slot_rank[v] == s_slot_rank[best] && slot_farther_victim(v, best))))) {
+					best = v;
+					best_tier = tier;
+				}
+			}
+		}
 		if (best == OBJ_NONE) {
 			pool_event_record(blocked_by_fence ? 3u : 5u, s, need, reclaim);
 			if (blocked_by_fence) s_res.fence_blocked++;
@@ -2861,9 +2880,10 @@ void hcu_render_objects_lod_tick(float frame_ms)
 	if (frame_ms >= 90.0f) return;
 	lodctl_frame(&s_world_lod, frame_ms, 0);
 	{
-		/* Each governor level lets a larger object take its stand-in: level 1 at a radius of about 10 lines of 480
-		 * (the size below which the full model is not even loaded), up to about 24 lines at level 4. */
-		static const float far_standin[5] = { 0.0f, 0.04f, 0.06f, 0.08f, 0.10f };
+		/* Each governor level lets a larger object take its stand-in: level 1 at a radius of about 20 lines of 480
+		 * (the size below which the full model is not even loaded), up to about 48 lines at level 4. Doubled
+		 * 2026-11-21: Blood Gulch down the valley drew ~30 full models at level 4. */
+		static const float far_standin[5] = { 0.0f, 0.08f, 0.12f, 0.16f, 0.20f };
 		const unsigned level = (unsigned)s_world_lod.level;
 		hcu_render_objects_set_far_standin(far_standin[level < 5u ? level : 4u]);
 	}

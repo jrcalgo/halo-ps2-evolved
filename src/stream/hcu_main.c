@@ -4852,14 +4852,14 @@ static int hcu_step8_mp_candidate_recarve(mem_layout_v2_t *layout)
 	arena_t *bsp = mem_layout_v2_get(layout, MEM_LAYOUT_V2_CURRENT_BSP);
 	arena_t *texture = mem_layout_v2_get(layout, MEM_LAYOUT_V2_TEXTURE_CACHE);
 	const size_t map_bytes = 6470832u;
-	/* Budget v9 texture_cache is 7864320; the candidate still borrows 179376 from it. */
-	const size_t texture_bytes = 7684944u;
+	/* Budget v15 texture_cache is 8380416; the candidate still borrows 179376 from it. */
+	const size_t texture_bytes = 8201040u;
 	uint8_t *combined_end;
 	if (!bsp || !texture || !bsp->base || !texture->base ||
-		bsp->cap != 6291456u || texture->cap != 7864320u ||
+		bsp->cap != 6291456u || texture->cap != 8380416u ||
 		((uintptr_t)bsp->base & 15u) ||
 		texture->base != layout->guards[2] + MEM_LAYOUT_V2_GUARD_BYTES ||
-		map_bytes + texture_bytes != 14155776u)
+		map_bytes + texture_bytes != 14671872u)
 		return -1;
 	combined_end = bsp->base + map_bytes + texture_bytes;
 	if (combined_end > texture->base + texture->cap - MEM_LAYOUT_V2_GUARD_BYTES ||
