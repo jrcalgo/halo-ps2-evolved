@@ -38,7 +38,8 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
 EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
-TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory", 11: "hud"}
+TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory", 11: "hud",
+              12: "objpass", 13: "mempress"}
 def _memory_names() -> dict[int, str]:
     """Game-state group names by FNV-1a hash, from the literal names the engine source gives game_state_data_new and
     game_state_memory_pool_new (the MEMORY record carries only the hash)."""
@@ -74,6 +75,16 @@ HUD_DEFER_REASONS = ("radar_capacity", "radar_other", "radar_unbracketed", "quad
                      "text_capacity", "texture_cache")
 HUD_FIELDS = ("frame", "drawn", "deferred", *HUD_DEFER_REASONS, "last_deferred_key", "gs_miss_chunk",
               "disc_miss_chunk", "disc_miss_bytes")
+# OBJPASS: EE cycles per part of the object pass (decoded as ms), then triangle counts. See hcu_telemetry_wire.h.
+OBJPASS_CYCLE_FIELDS = ("warm", "world", "world_draw", "camo_draw", "camo_copy", "flashlight", "fx_world", "decal",
+                        "fp", "fp_draw", "ee_clip", "fx_fp")
+OBJPASS_FIELDS = ("frame", *OBJPASS_CYCLE_FIELDS, "world_tris", "fp_tris", "ee_clip_tris", "camo_tris")
+MEMPRESS_FIELDS = ("frame", "tex_used", "tex_cap", "tex_misses", "tex_evictions", "tex_deferred", "tex_failed",
+                   "tex_upload_bytes", "geom_used", "geom_cap", "geom_high", "upload_used", "upload_cap",
+                   "chain_failures", "pool_used", "pool_cap", "pool_loads", "pool_evictions", "pool_misses",
+                   "pool_refusals", "pool_keys_refused", "hudc_used", "hudc_cap", "hudc_stores", "fxsrc_head",
+                   "fxsrc_cap", "fxsrc_stores", "snap_rejects", "snap_overflows", "spu_page_ins", "spu_evictions",
+                   "spu_page_fails")
 
 
 def _probe_fields() -> tuple[str, ...]:
@@ -201,6 +212,14 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
             if key in out:
                 out[key] = f"{out[key]:#08x}"
         return out
+    if kind == 12:
+        out = dict(zip(OBJPASS_FIELDS, payload))
+        for key in OBJPASS_CYCLE_FIELDS:
+            if key in out:
+                out[key + "_ms"] = round(out.pop(key) / 294912.0, 3)
+        return out
+    if kind == 13:
+        return dict(zip(MEMPRESS_FIELDS, payload))
     if kind == 11:
         out = dict(zip(HUD_FIELDS, payload))
         out["reasons"] = {k: out.pop(k) for k in HUD_DEFER_REASONS if k in out and out[k]}

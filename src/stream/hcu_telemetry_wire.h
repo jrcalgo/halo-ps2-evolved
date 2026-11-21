@@ -33,7 +33,80 @@ enum {
     HCU_TW_STREAM = 8,   /* disc music stream state, once a second (HCU_TW_STREAM_*), not tied to a frame */
     HCU_TW_SIM = 9,      /* simulation sections' EE cycles this frame (HCU_TW_SIM_*) */
     HCU_TW_MEMORY = 10,  /* game-state groups and the EE heap, about once a second (HCU_TW_MEMORY_*) */
-    HCU_TW_HUD = 11      /* HUD requests drawn and deferred this frame, by reason (HCU_TW_HUD_*) */
+    HCU_TW_HUD = 11,     /* HUD requests drawn and deferred this frame, by reason (HCU_TW_HUD_*) */
+    HCU_TW_OBJPASS = 12, /* where the object pass spent the frame (HCU_TW_OBJPASS_*) */
+    HCU_TW_MEMPRESS = 13 /* memory pressure: cache and pool levels and this frame's misses, evictions, refusals */
+};
+
+/* OBJPASS payload, every gameplay frame: this frame's EE cycles in each part of the renderer's object pass
+ * (hcu_render_objects_pass_stats, src/stream/hcu_render_objects.h), summed over views. WORLD contains WORLD_DRAW,
+ * CAMO_DRAW and CAMO_COPY; FX_WORLD contains DECAL (DECAL also counts first-person decals); FP contains FP_DRAW,
+ * which contains EE_CLIP. CAMO_TRIS is the frame's camouflage triangle spend. */
+enum {
+    HCU_TW_OBJPASS_FRAME,
+    HCU_TW_OBJPASS_WARM,
+    HCU_TW_OBJPASS_WORLD,
+    HCU_TW_OBJPASS_WORLD_DRAW,
+    HCU_TW_OBJPASS_CAMO_DRAW,
+    HCU_TW_OBJPASS_CAMO_COPY,
+    HCU_TW_OBJPASS_FLASHLIGHT,
+    HCU_TW_OBJPASS_FX_WORLD,
+    HCU_TW_OBJPASS_DECAL,
+    HCU_TW_OBJPASS_FP,
+    HCU_TW_OBJPASS_FP_DRAW,
+    HCU_TW_OBJPASS_EE_CLIP,
+    HCU_TW_OBJPASS_FX_FP,
+    HCU_TW_OBJPASS_WORLD_TRIS,
+    HCU_TW_OBJPASS_FP_TRIS,
+    HCU_TW_OBJPASS_EE_CLIP_TRIS,
+    HCU_TW_OBJPASS_CAMO_TRIS,
+    HCU_TW_OBJPASS_FIELDS
+};
+
+/* MEMPRESS payload, every gameplay frame. The USED, CAP and HIGH fields are levels now (bytes unless noted); the event fields
+ * (misses, evictions, refusals, failures, overflows) are this frame's counts. A frame that ran long with events here
+ * points at the store that was full. */
+enum {
+    HCU_TW_MEMPRESS_FRAME,
+    /* GS texture cache (VRAM pages) */
+    HCU_TW_MEMPRESS_TEX_USED,
+    HCU_TW_MEMPRESS_TEX_CAP,
+    HCU_TW_MEMPRESS_TEX_MISSES,       /* textures uploaded because they were not resident */
+    HCU_TW_MEMPRESS_TEX_EVICTIONS,
+    HCU_TW_MEMPRESS_TEX_DEFERRED,     /* draws refused a texture because no page could be freed */
+    HCU_TW_MEMPRESS_TEX_FAILED,
+    HCU_TW_MEMPRESS_TEX_UPLOAD_BYTES, /* texture bytes sent this frame */
+    /* DMA chains (EE RAM) */
+    HCU_TW_MEMPRESS_GEOM_USED,        /* the geometry chain the last closed frame built */
+    HCU_TW_MEMPRESS_GEOM_CAP,
+    HCU_TW_MEMPRESS_GEOM_HIGH,
+    HCU_TW_MEMPRESS_UPLOAD_USED,
+    HCU_TW_MEMPRESS_UPLOAD_CAP,
+    HCU_TW_MEMPRESS_CHAIN_FAILURES,   /* geometry and upload overflows and refused emits */
+    /* object model pool (EE RAM) */
+    HCU_TW_MEMPRESS_POOL_USED,
+    HCU_TW_MEMPRESS_POOL_CAP,
+    HCU_TW_MEMPRESS_POOL_LOADS,
+    HCU_TW_MEMPRESS_POOL_EVICTIONS,
+    HCU_TW_MEMPRESS_POOL_MISSES,      /* referenced models still not resident after the frame's loads */
+    HCU_TW_MEMPRESS_POOL_REFUSALS,    /* loads refused: pool, entry, fence, pinned */
+    HCU_TW_MEMPRESS_POOL_KEYS_REFUSED,/* texture cache keys refused */
+    /* HUD chunk cache (EE RAM) */
+    HCU_TW_MEMPRESS_HUDC_USED,
+    HCU_TW_MEMPRESS_HUDC_CAP,
+    HCU_TW_MEMPRESS_HUDC_STORES,      /* chunks stored this frame (each one a disc read) */
+    /* FX source pool (EE RAM, bump ring) */
+    HCU_TW_MEMPRESS_FXSRC_HEAD,
+    HCU_TW_MEMPRESS_FXSRC_CAP,
+    HCU_TW_MEMPRESS_FXSRC_STORES,
+    /* snapshot bank */
+    HCU_TW_MEMPRESS_SNAP_REJECTS,     /* commit rejects + write refusals */
+    HCU_TW_MEMPRESS_SNAP_OVERFLOWS,   /* objects or particles that did not fit */
+    /* SPU2 sample memory */
+    HCU_TW_MEMPRESS_SPU_PAGE_INS,
+    HCU_TW_MEMPRESS_SPU_EVICTIONS,
+    HCU_TW_MEMPRESS_SPU_PAGE_FAILS,
+    HCU_TW_MEMPRESS_FIELDS
 };
 
 /* LINK payload: per-frame deltas of hcu_link_stats (src/stream/hcu_link.h) except the *_MAX fields, which are the

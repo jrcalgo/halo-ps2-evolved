@@ -566,6 +566,30 @@ void hcu_render_objects_frame_end(void);
 /* Returns 1 after releasing drained sources, 0 while a source pin lacks a proven fence. */
 int hcu_render_objects_release(void);
 void hcu_render_objects_totals(hcu_render_objects_counters *out);
+
+/* Where the object pass spends its time: running totals of EE cycles (and triangle counts) since boot, summed over
+ * views, for telemetry to send as per-frame differences. The parts are disjoint unless noted; the pass total is the
+ * renderer's view_object_hook phase. */
+typedef struct {
+	uint32_t passes;
+	uint32_t warm_cycles;        /* one first-person texture warmed into the GS cache */
+	uint32_t world_cycles;       /* world objects: per-object setup and draw, both camo passes */
+	uint32_t world_draw_cycles;  /*   of which obj_render_pass for uncloaked objects */
+	uint32_t camo_draw_cycles;   /*   of which obj_render_pass for cloaked objects */
+	uint32_t camo_copy_cycles;   /*   of which the framebuffer copy the cloak refracts */
+	uint32_t flashlight_cycles;
+	uint32_t fx_world_cycles;    /* world decals, particles and lights */
+	uint32_t decal_cycles;       /*   of which decal compositing (both fx passes) */
+	uint32_t fp_cycles;          /* first person: camera, depth clear, per-model setup and draw */
+	uint32_t fp_draw_cycles;     /*   of which obj_render_pass for the hands and weapon */
+	uint32_t ee_clip_cycles;     /*   of which batches skinned and clipped on the EE (inside the draws) */
+	uint32_t fx_fp_cycles;       /* first-person fx and lens flares */
+	uint32_t world_tris, fp_tris, ee_clip_tris;
+	uint32_t camo_tris;          /* latest: the frame's camouflage triangle spend (not a running total) */
+} hcu_render_objects_pass_stats;
+void hcu_render_objects_pass_totals(hcu_render_objects_pass_stats *out);
+/* FX source pool: the bump allocator's position, its size and the chunks stored since boot (each one a disc read). */
+void hcu_render_objects_fx_source_pool_stats(uint32_t *head, uint32_t *capacity, uint32_t *stores);
 void hcu_render_objects_residency_stats(hcu_render_objects_residency *out);
 /* Cumulative bytes and EE cycles spent in blocking object model/texture reads plus SHA-256 (frame-probe deltas). */
 void hcu_render_objects_load_probe(uint32_t *bytes, uint32_t *cycles);

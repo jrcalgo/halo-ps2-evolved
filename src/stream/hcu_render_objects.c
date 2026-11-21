@@ -3209,6 +3209,17 @@ static void fx_src_drop_oldest(void)
 
 /* Copies a verified chunk (still in s_fx_staging) into the pool. Pool space is a plain bump allocator that restarts at
  * zero once it is full, dropping every entry the restart would overwrite. */
+static hcu_render_objects_pass_stats s_pass_stats;
+void hcu_render_objects_pass_totals(hcu_render_objects_pass_stats *out) { if (out) *out = s_pass_stats; }
+
+static uint32_t s_fx_src_stores;
+void hcu_render_objects_fx_source_pool_stats(uint32_t *head, uint32_t *capacity, uint32_t *stores)
+{
+	if (head) *head = s_fx_src_head;
+	if (capacity) *capacity = s_fx_src_pool_bytes;
+	if (stores) *stores = s_fx_src_stores;
+}
+
 static void fx_src_store(uint32_t chunk_id, const uint8_t sha[32], uint32_t size)
 {
 	uint32_t i, at, slot = FX_SRC_SLOTS;
@@ -3223,6 +3234,7 @@ static void fx_src_store(uint32_t chunk_id, const uint8_t sha[32], uint32_t size
 	for (i = 0; i < FX_SRC_SLOTS && slot == FX_SRC_SLOTS; i++) if (!s_fx_src_slot[i].used) slot = i;
 	if (slot == FX_SRC_SLOTS) return;
 	memcpy(s_fx_src_pool + at, s_fx_staging, size);
+	s_fx_src_stores++;
 	s_fx_src_slot[slot].chunk_id = chunk_id; s_fx_src_slot[slot].size = size; s_fx_src_slot[slot].offset = at;
 	memcpy(s_fx_src_slot[slot].sha, sha, 32); s_fx_src_slot[slot].used = 1;
 	s_fx_src_head = at + size;
@@ -4191,7 +4203,9 @@ static void fx_pass(render_ctx_t *rc, int first_person_pass)
 					const hcu_bitmap_binding *binding = &s_fx_bind[s_fx_cbind[oi]];
 					s_decal_cold_deferred = 0;
 					OBJ_STAGE(fxs_d);
+					const uint32_t decal_start = timer_cycles();
 					int dbg_dc_ok = fx_decal_composite_one(rc, &s_fx[qi], binding, &s_fxq[qi], &g, s_fx_tex0[b], 0u);
+					s_pass_stats.decal_cycles += timer_cycles() - decal_start;
 					OBJ_MAXREC(9, timer_cycles() - fxs_d);
 if (dbg_dc_ok) {
 						s_view_counters.fx_drawn++; s_view_counters.fx_textured++;
@@ -4611,10 +4625,13 @@ static void object_pass(void *user, render_ctx_t *rc)
 	uint32_t i;
 	unsigned camo_pass;
 	int camo_copied = 0;
-	uint32_t dbg_start = timer_cycles(), dbg_fx0 = 0, dbg_fx1 = 0, dbg_fx_start;
+	uint32_t dbg_start = timer_cycles(), dbg_fx0 = 0, dbg_fx1 = 0, dbg_fx_start, part_start;
 	OBJ_STAGE(ps_a);
 	fp_tex_warm_one();
 	OBJ_STAGE(ps_b);
+	s_pass_stats.passes++;
+	s_pass_stats.warm_cycles += timer_cycles() - dbg_start;
+	part_start = timer_cycles();
 	(void)user;
 	s_dbg_t[0] = s_dbg_t[1] = s_dbg_t[2] = 0u;
 #if HCU_C3_OBJECT_VIEW_CACHE
@@ -4629,6 +4646,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 		if ((d->reserved_lod != 0u) != (camo_pass == 1u)) continue;
 		if (camo_pass == 1u && !camo_copied) {
 			u64 tex0 = 0, clamp = 0;
+			const uint32_t copy_start = timer_cycles();
 			camo_copied = 1;
 			if (rc && rc->video && rc->chain &&
 				bsp_render_screen_effect_copy_framebuffer(rc->video, rc->chain) == 0 &&
@@ -4636,6 +4654,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 				obj_render_set_camo_screen(tex0, clamp, 1);
 			else
 				obj_render_set_camo_screen(0, 0, 0);
+			s_pass_stats.camo_copy_cycles += timer_cycles() - copy_start;
 		}
 		obj_slot *s = &s_slots[d->slot];
 #if !HCU_C3_OBJECT_FASTPATH
@@ -4729,6 +4748,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 			(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 			uint32_t pass_start = timer_cycles();
 #endif
+			const uint32_t draw_start = timer_cycles();
 			obj_render_set_camo_time((float)s_frame * (1.0f / 30.0f));
 			obj_render_set_camo(d->reserved_lod);
 			obj_render_set_camo_super(hcu_render_object_camo_super(s_snapshot, d->object_index));
@@ -4737,6 +4757,9 @@ static void object_pass(void *user, render_ctx_t *rc)
 			obj_render_set_camo(0);
 			obj_render_set_camo_super(0);
 			obj_render_set_armor_tint(0);
+			if (camo_pass) s_pass_stats.camo_draw_cycles += timer_cycles() - draw_start;
+			else s_pass_stats.world_draw_cycles += timer_cycles() - draw_start;
+			s_pass_stats.world_tris += s_objr.st_triangles;
 		#if (defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
 			(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 			s_world_render_cycles += timer_cycles() - pass_start;
@@ -4770,9 +4793,14 @@ static void object_pass(void *user, render_ctx_t *rc)
 	 * select camera-local particles for the later viewmodel depth context. */
 	OBJ_STAGE(ps_c);
 	dbg_fx_start = timer_cycles();
+	s_pass_stats.world_cycles += dbg_fx_start - part_start;
 	flashlight_pass(rc);
+	part_start = timer_cycles();
+	s_pass_stats.flashlight_cycles += part_start - dbg_fx_start;
 	fx_pass(rc, 0);
 	dbg_fx0 = timer_cycles() - dbg_fx_start;
+	s_pass_stats.fx_world_cycles += timer_cycles() - part_start;
+	part_start = timer_cycles();
 	OBJ_STAGE(ps_d);
 	/* CE has already selected these exact model tags and mapped its animation
 	 * graph pose into each model's node order. Draw arms and gun as separate
@@ -4922,6 +4950,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 			(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 			uint32_t pass_start = timer_cycles();
 #endif
+			const uint32_t draw_start = timer_cycles();
 			bsp_render_set_object_claim_priority(1);
 			obj_render_set_weapon_functions(s_snapshot->views[s_cur_view].first_person_function);
 			obj_render_set_camo_time((float)s_frame * (1.0f / 30.0f));
@@ -4953,6 +4982,8 @@ static void object_pass(void *user, render_ctx_t *rc)
 			obj_render_set_camo_screen(0, 0, 0);
 			obj_render_set_weapon_functions(NULL);
 			bsp_render_set_object_claim_priority(0);
+			s_pass_stats.fp_draw_cycles += timer_cycles() - draw_start;
+			s_pass_stats.fp_tris += s_objr.st_triangles;
 		#if (defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
 			(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 			s_fp_render_cycles += timer_cycles() - pass_start;
@@ -4975,8 +5006,11 @@ static void object_pass(void *user, render_ctx_t *rc)
 		}
 	}
 	dbg_fx_start = timer_cycles();
+	s_pass_stats.fp_cycles += dbg_fx_start - part_start;
 	if (viewmodel_ready) { fx_pass(&viewmodel_rc, 1); flare_pass(&viewmodel_rc); }
 	dbg_fx1 = timer_cycles() - dbg_fx_start;
+	s_pass_stats.fx_fp_cycles += dbg_fx1;
+	part_start = timer_cycles();
 #if defined(HALO_PS2_C3_PHASE_PROBE) && HALO_PS2_C3_PHASE_PROBE
 	{
 		uint32_t ps_e = timer_cycles(), k, v[4];
@@ -4985,6 +5019,7 @@ static void object_pass(void *user, render_ctx_t *rc)
 	}
 #endif
 	if (viewmodel_ready && !rb_first_person_depth_end(rc)) s_view_counters.failures++;
+	s_pass_stats.fp_cycles += timer_cycles() - part_start;
 	#if (defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
 		(defined(HALO_PS2_C3_PERF_PROBE) && HALO_PS2_C3_PERF_PROBE)
 		{
@@ -5019,6 +5054,14 @@ static void object_pass(void *user, render_ctx_t *rc)
 #endif
 		}
 	#endif
+	}
+	{
+		/* The EE clip path's counters reset when read (the lag trace above reads them first in its builds). */
+		uint32_t ee[8];
+		obj_render_ee_stats(ee);
+		s_pass_stats.ee_clip_cycles += ee[3] + ee[4];
+		s_pass_stats.ee_clip_tris += ee[2];
+		s_pass_stats.camo_tris = obj_render_camo_tris();
 	}
 	/* s_objr is reused across views/frames; never let FP-only culling policy leak into a world pass. */
 	s_objr.viewmodel = 0;

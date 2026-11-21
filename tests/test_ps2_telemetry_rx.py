@@ -212,3 +212,31 @@ def test_context_camera_fields_are_signed_and_optional():
     assert "yaw" not in old and old["alive"]
     new = rx.record_object(6, (10, flags, 0, 0xCEA059D3, (-90500) & 0xFFFFFFFF, 12000, (-1234) & 0xFFFFFFFF, 5678))
     assert new["yaw"] == -90.5 and new["pitch"] == 12.0 and new["x"] == -12.34 and new["y"] == 56.78
+
+
+def _wire_enum(prefix: str) -> list[str]:
+    """Field names of an HCU_TW_<prefix>_* enum in the guest's wire header, in order, without the _FIELDS count."""
+    import re
+    text = (ROOT / "src/stream/hcu_telemetry_wire.h").read_text()
+    body = text[text.index(f"HCU_TW_{prefix}_FRAME,"):text.index(f"HCU_TW_{prefix}_FIELDS")]
+    return [m.lower() for m in re.findall(rf"HCU_TW_{prefix}_([A-Z0-9_]+)", body)]
+
+
+def test_objpass_and_mempress_fields_match_the_wire_header():
+    assert list(rx.OBJPASS_FIELDS) == _wire_enum("OBJPASS")
+    assert list(rx.MEMPRESS_FIELDS) == _wire_enum("MEMPRESS")
+
+
+def test_objpass_record_decodes_cycles_as_ms():
+    payload = [77] + [294912 * (i + 1) for i in range(len(rx.OBJPASS_CYCLE_FIELDS))] + [3000, 600, 40, 0]
+    out = rx.record_object(12, tuple(payload))
+    assert rx.TYPE_NAMES[12] == "objpass"
+    assert out["frame"] == 77 and out["warm_ms"] == 1.0 and out["fx_fp_ms"] == float(len(rx.OBJPASS_CYCLE_FIELDS))
+    assert out["fp_tris"] == 600 and out["ee_clip_tris"] == 40 and "warm" not in out
+
+
+def test_mempress_record_decodes_by_name():
+    payload = list(range(len(rx.MEMPRESS_FIELDS)))
+    out = rx.record_object(13, tuple(payload))
+    assert rx.TYPE_NAMES[13] == "mempress"
+    assert out["frame"] == 0 and out["tex_used"] == 1 and out["spu_page_fails"] == len(rx.MEMPRESS_FIELDS) - 1

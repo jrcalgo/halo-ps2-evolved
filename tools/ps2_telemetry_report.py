@@ -70,7 +70,8 @@ def load(path: Path) -> dict[int, dict]:
         if kind == "memory":
             MEMORY_RECORDS.append(obj)
             continue
-        if kind not in ("frame", "probe", "counters", "context", "link", "sim", "hud") or obj.get("frame") is None:
+        if kind not in ("frame", "probe", "counters", "context", "link", "sim", "hud", "objpass", "mempress") \
+                or obj.get("frame") is None:
             continue
         entry = frames.setdefault(obj["frame"], {})
         entry[kind] = obj["probe"] if kind == "probe" else obj
@@ -302,6 +303,126 @@ def view_summary(frames: dict[int, dict], skip: int) -> dict | None:
                       for r in worst]}
 
 
+OBJPASS_PARTS = ("warm", "world_draw", "camo_draw", "camo_copy", "world_setup", "flashlight", "fx_world", "decal",
+                 "fp_draw", "ee_clip", "fp_setup", "fx_fp")
+
+
+def objpass_parts(o: dict) -> dict[str, float]:
+    """One OBJPASS record as disjoint parts (ms): world setup is world less its draws and the camo copy, first-person
+    setup is fp less its draws; ee_clip and decal are parts of fp_draw and fx_world."""
+    parts = {k: o.get(k + "_ms", 0.0) for k in ("warm", "world_draw", "camo_draw", "camo_copy", "flashlight",
+                                                 "fx_world", "decal", "fp_draw", "ee_clip", "fx_fp")}
+    parts["world_setup"] = max(0.0, o.get("world_ms", 0.0) - parts["world_draw"] - parts["camo_draw"] - parts["camo_copy"])
+    parts["fp_setup"] = max(0.0, o.get("fp_ms", 0.0) - parts["fp_draw"])
+    return parts
+
+
+def objpass_summary(frames: dict[int, dict], skip: int) -> dict | None:
+    """Object pass by part: median and p95 of each, the parts that grow most in the slowest quarter of frames, and the
+    parts by camera heading."""
+    rows = []
+    for n in sorted(frames):
+        e = frames[n]
+        if n <= skip or "objpass" not in e:
+            continue
+        o = e["objpass"]
+        yaw = (e.get("context") or {}).get("yaw")
+        rows.append((objpass_parts(o), sum(objpass_parts(o)[k] for k in OBJPASS_PARTS if k not in ("ee_clip", "decal")),
+                     yaw, o))
+    if not rows:
+        return None
+    parts = {k: {"p50": round(pct([r[0][k] for r in rows], 0.5), 2), "p95": round(pct([r[0][k] for r in rows], 0.95), 2)}
+             for k in OBJPASS_PARTS}
+    totals = sorted(r[1] for r in rows)
+    cut = totals[int(len(totals) * 0.75)] if totals else 0.0
+    slow = [r for r in rows if r[1] >= cut]
+    fast = [r for r in rows if r[1] < cut] or rows
+    growth = sorted(((round(pct([r[0][k] for r in slow], 0.5) - pct([r[0][k] for r in fast], 0.5), 2), k)
+                     for k in OBJPASS_PARTS), reverse=True)[:5]
+    sectors: dict[int, list] = {}
+    for p, total, yaw, _o in rows:
+        if yaw is None:
+            continue
+        sectors.setdefault(int(((yaw + 22.5) % 360) // 45) * 45, []).append((p, total))
+    by_sector = {sec: {"n": len(v), "total": round(pct([t for _, t in v], 0.5), 1),
+                       **{k: round(pct([p[k] for p, _ in v], 0.5), 1) for k in ("world_draw", "world_setup", "camo_draw",
+                                                                             "fx_world", "decal", "fp_draw", "ee_clip",
+                                                                             "fx_fp")}}
+                 for sec, v in sorted(sectors.items())}
+    tris = {k: pct([r[3].get(k, 0) for r in rows], 0.5) for k in ("world_tris", "fp_tris", "ee_clip_tris", "camo_tris")}
+    return {"frames": len(rows), "total_p50": round(pct(totals, 0.5), 2), "total_p95": round(pct(totals, 0.95), 2),
+            "parts": parts, "slow_quarter_growth": growth, "by_sector": by_sector, "triangles_p50": tris}
+
+
+MEMPRESS_POOLS = (  # (name, used field, capacity field, event fields)
+    ("gs texture cache", "tex_used", "tex_cap", ("tex_misses", "tex_evictions", "tex_deferred", "tex_failed")),
+    ("geometry chain", "geom_used", "geom_cap", ("chain_failures",)),
+    ("upload chain", "upload_used", "upload_cap", ()),
+    ("object model pool", "pool_used", "pool_cap", ("pool_loads", "pool_evictions", "pool_misses", "pool_refusals",
+                                                    "pool_keys_refused")),
+    ("hud chunk cache", "hudc_used", "hudc_cap", ("hudc_stores",)),
+    ("fx source pool", "fxsrc_head", "fxsrc_cap", ("fxsrc_stores",)),
+    ("snapshot bank", None, None, ("snap_rejects", "snap_overflows")),
+    ("spu sample memory", None, None, ("spu_page_ins", "spu_evictions", "spu_page_fails")),
+)
+
+
+def mempress_summary(frames: dict[int, dict], skip: int, slow_ms: float = 36.0) -> dict | None:
+    """Each cache and pool: fill (p50, max, against capacity), its events over the session, the frames with events,
+    and how often those frames ran long compared with frames without (which pool's pressure costs frame time)."""
+    rows = [(frames[n]["mempress"], (frames[n].get("frame") or {}).get("period_ms"))
+            for n in sorted(frames) if n > skip and "mempress" in frames[n]]
+    if not rows:
+        return None
+    out = {}
+    for name, used, cap, events in MEMPRESS_POOLS:
+        d: dict = {}
+        if used:
+            levels = [m.get(used, 0) for m, _ in rows]
+            capacity = max(m.get(cap, 0) for m, _ in rows)
+            d.update({"capacity": capacity, "p50": pct(levels, 0.5), "max": max(levels),
+                      "max_fill": round(max(levels) / capacity, 3) if capacity else None})
+        hit = [(m, p) for m, p in rows if any(m.get(k, 0) for k in events)]
+        miss = [(m, p) for m, p in rows if not any(m.get(k, 0) for k in events)]
+        def slow_share(group):
+            periods = [p for _, p in group if p is not None]
+            return round(sum(1 for p in periods if p > slow_ms) / len(periods), 3) if periods else None
+        d["events"] = {k: sum(m.get(k, 0) for m, _ in rows) for k in events}
+        d["frames_with_events"] = len(hit)
+        d["slow_share_with_events"] = slow_share(hit)
+        d["slow_share_without"] = slow_share(miss)
+        if hit:
+            d["period_p50_with_events"] = round(pct([p for _, p in hit if p is not None] or [0.0], 0.5), 1)
+        out[name] = d
+    out["_frames"] = len(rows)
+    out["_tex_upload_bytes_p95"] = pct([m.get("tex_upload_bytes", 0) for m, _ in rows], 0.95)
+    return out
+
+
+def objpass_and_memory_pressure(frames: dict[int, dict], skip: int) -> None:
+    op = objpass_summary(frames, skip)
+    if op:
+        print(f"\nobject pass: {op['frames']} frames, total p50 {op['total_p50']} p95 {op['total_p95']} ms  "
+              f"triangles p50 {op['triangles_p50']}")
+        print(f"  {'part':<12}{'p50':>8}{'p95':>8}  (ms; ee_clip is inside fp_draw, decal inside fx_world)")
+        for k, d in op["parts"].items():
+            print(f"  {k:<12}{d['p50']:>8}{d['p95']:>8}")
+        print(f"  grows most in the slowest quarter (ms, part): {op['slow_quarter_growth']}")
+        if op["by_sector"]:
+            keys = ("total", "world_draw", "world_setup", "camo_draw", "fx_world", "decal", "fp_draw", "ee_clip", "fx_fp")
+            print("  by heading " + " ".join(f"{k:>11}" for k in ("n",) + keys))
+            for sec, d in op["by_sector"].items():
+                print(f"  {sec:>10} " + " ".join(f"{d[k]:>11}" for k in ("n",) + keys))
+    mp = mempress_summary(frames, skip)
+    if mp:
+        print(f"\nmemory pressure: {mp.pop('_frames')} frames, texture upload bytes/frame p95 {mp.pop('_tex_upload_bytes_p95')}")
+        for name, d in mp.items():
+            fill = (f"used p50 {d['p50']} max {d['max']} of {d['capacity']} ({d['max_fill']})" if "capacity" in d else "")
+            print(f"  {name:<18} {fill}")
+            print(f"  {'':<18} events {d['events']} in {d['frames_with_events']} frames; frames over 36 ms: "
+                  f"{d['slow_share_with_events']} with events, {d['slow_share_without']} without")
+
+
 def hud_and_view(frames: dict[int, dict], skip: int) -> None:
     hud = hud_summary(frames, skip)
     if hud:
@@ -368,6 +489,7 @@ def main() -> int:
         print(f"  spike causes {causes}")
     sim_and_memory(frames, args.skip_frames)
     hud_and_view(frames, args.skip_frames)
+    objpass_and_memory_pressure(frames, args.skip_frames)
     worst = sorted(report["spikes"], key=lambda s: -s["period_ms"])[:args.spikes]
     print(f"\nspikes over 36 ms: {len(report['spikes'])} (worst {len(worst)} shown)")
     for spike in worst:
