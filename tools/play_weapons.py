@@ -29,7 +29,7 @@ from halo2ps2.scenconv import (  # noqa: E402
 from halo_random_directions import direction_table  # noqa: E402
 
 STAMP = "33"
-BUDGET = 6815744  # resident_gameplay in config/memory-budget.json
+BUDGET = 7471104  # resident_gameplay in config/memory-budget.json
 OUT = ROOT / "build/play-objects"
 MAPS = ROOT / "data/retail/weapon-audit-maps"
 BASE_PACK = ROOT / "data/retail/convert/bloodgulch/run-a/bloodgulch.obj.hp2"

@@ -57,13 +57,13 @@ READELF = ROOT / "build/toolchain/install/ee/bin/mips64r5900el-ps2-elf-readelf"
 PROFILE_TEMPLATE = ROOT / ("build/hcu-ps2-closure/"
                            "emulator-m1-interpreter-0139052a7cf940829aa1384ca8c0152f/data")
 
-# Budget v5: the reserve starts after 1 MiB low kernel + elf_static + the boot backing
-# (MEM_LAYOUT_V2_BYTES = 26,738,688), i.e. 0x1ce0000. Derived from config/memory-budget.json,
-# matching HCU_RESERVE_START in src/stream/hcu_main.c.
-MEM_LAYOUT_V2_BYTES = 26738688
-LOW_KERNEL_BYTES = 0x100000
+# Budget v10: the reserve starts after 1 MiB low kernel + elf_static + the boot backing.
+# Derived from config/memory-budget.json, matching HCU_RESERVE_START in src/stream/hcu_main.c.
 _BUDGET = json.loads((ROOT / "config/memory-budget.json").read_text())
+LOW_KERNEL_BYTES = 0x100000
 ELF_STATIC_BYTES = next(r["bytes"] for r in _BUDGET["regions"] if r["name"] == "elf_static")
+MEM_LAYOUT_V2_BYTES = sum(r["bytes"] for r in _BUDGET["regions"]
+                          if r["name"] not in ("system_kernel", "elf_static", "uncommitted_reserve"))
 GUEST_RESERVE_START = LOW_KERNEL_BYTES + ELF_STATIC_BYTES + MEM_LAYOUT_V2_BYTES
 
 # Each run's ELF is a copy of one probe build (see the header). expected_sha_prefix is None:

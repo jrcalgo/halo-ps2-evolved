@@ -34,7 +34,7 @@ def evaluate(probe_path: Path, run_paths: list[Path]) -> dict:
             errors.append(f"{mode}: guest ran a different ELF")
         log_path = Path(run["log"])
         log = log_path.read_text(errors="replace")
-        if "HALO_PS2_LOCAL memory-ready canaries=10" not in log:
+        if "HALO_PS2_LOCAL memory-ready canaries=11" not in log:
             errors.append(f"{mode}: required canary-checked marker absent")
         physical = physical_memory_evidence(log)
         if physical is None or physical != run.get("physical_memory"):

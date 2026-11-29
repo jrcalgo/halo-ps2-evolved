@@ -71,7 +71,7 @@ MEMORY_READY = re.compile(r"HALO_PS2_LOCAL memory-ready canaries=(\d+)")
 EXPECTED_ARENAS = {
     "resident_gameplay", "current_bsp", "texture_cache",
     "dynamic_simulation", "dma_commands", "streaming", "checkpoint",
-    "audio", "frame_scratch",
+    "audio", "frame_scratch", "online_link",
 }
 
 GUEST_FAULT_MARKERS = (
@@ -244,7 +244,7 @@ def physical_memory_evidence(log_text):
             "kernel_stack": stack,
             "kernel_reservation": kernel,
             "kernel_stack_in_reserved_interval": stack_valid,
-            "boundary_canaries_verified": (int(ready_match.group(1)) == 10
+            "boundary_canaries_verified": (int(ready_match.group(1)) == 11
                                            if ready_match else False),
             "nonoverlapping": 0x00100000 <= elf_end <= boot < boot_end <= reserve
                 and arena_valid and stack_valid}
@@ -287,11 +287,12 @@ def linked_physical_evidence(physical, elf, probe_path=None):
     probe = json.loads(probe_path.read_text())
     machine = probe["hcu_gameplay_machine"]
     placement = machine["physical_placement"]
-    expected = {"resident_gameplay": 6_815_744 - placement["nobits"]["bytes"],
-                "current_bsp": 6_291_456, "texture_cache": 6_815_744,
+    expected = {"resident_gameplay": 7_471_104 - placement["nobits"]["bytes"],
+                "current_bsp": 6_291_456, "texture_cache": 8_380_416,
                 "dynamic_simulation": 2_621_440, "dma_commands": 1_179_648,
-                "streaming": 1_572_864, "checkpoint": 524_288,
-                "audio": 524_288, "frame_scratch": 393_216}
+                "streaming": 1_572_864, "checkpoint": 8_192,
+                "audio": 524_288, "frame_scratch": 393_216,
+                "online_link": 202_112}
     actual = {row["name"]: row["cap"] for row in physical["arenas"]}
     checks = {
         "exact_elf": sha(elf) == machine["elf"]["sha256"],

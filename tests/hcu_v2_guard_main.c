@@ -53,7 +53,7 @@ int main(void)
 		CHARGED_BSS, 0xA5u) == 0);
 	assert(mem_layout_v2_guards_intact(&layout));
 	resident = mem_layout_v2_get(&layout, MEM_LAYOUT_V2_RESIDENT_GAMEPLAY);
-	assert(resident->cap == 6815744u - CHARGED_BSS);
+	assert(resident->cap == 7471104u - CHARGED_BSS);
 	assert(arena_alloc(resident, resident->cap + 1u, 1u) == NULL);
 	assert(arena_alloc(resident, resident->cap, 1u) == resident->base);
 	assert(mem_layout_v2_guards_intact(&layout));
