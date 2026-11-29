@@ -673,6 +673,7 @@ endif
 HCU_C3_PERF_PROBE ?= 0
 HCU_C3_PHASE_PROBE ?= 0
 HCU_C3_BITMAP_DEFER_PROBE ?= 0
+HCU_TC_DEFER_TRACE ?= 0
 HCU_C3_BITMAP_RESIDENT ?= 1
 HCU_C3_BUILD_PRESET ?= quiet
 # Preset values are canonical in tools/c3_build_presets.json. The Python
@@ -707,6 +708,10 @@ EE_CFLAGS += -DHALO_PS2_C3_PHASE_PROBE=1
 endif
 ifeq ($(HCU_C3_BITMAP_DEFER_PROBE),1)
 EE_CFLAGS += -DHALO_PS2_C3_BITMAP_DEFER_PROBE=1
+endif
+# Diagnostic: print texture-cache defer bursts (causes, free pages, first keys) at most once a second.
+ifeq ($(HCU_TC_DEFER_TRACE),1)
+EE_CFLAGS += -DHALO_PS2_TC_DEFER_TRACE=1
 endif
 endif
 # C3.7 stress only: texture-cache fence lag in kicks. Unset/0 adds no define (every other build is unchanged).

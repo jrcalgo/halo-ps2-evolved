@@ -24,6 +24,15 @@ extern uint32_t bsp_render_kick_seq(void) __attribute__((weak));
 extern int32_t bsp_render_fence_observed(uint32_t kick_seq) __attribute__((weak));
 extern int32_t bsp_render_source_release(uint32_t kind, uint32_t kick_seq) __attribute__((weak));
 extern int32_t bsp_render_hud_effect_texture_base_words(uint32_t *texture_page_base_words) __attribute__((weak));
+#if defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE
+/* Diagnostic: the highest HUD-effect scratch page in use, sent as telemetry EVENT 120 (a = pages, b = of) every
+ * 300 frames. */
+extern void hcu_telemetry_event(uint32_t code, uint32_t a, uint32_t b) __attribute__((weak));
+static uint32_t s_hud_scratch_high;
+#define HUD_SCRATCH_NOTE(end) do { if ((uint32_t)(end) > s_hud_scratch_high) s_hud_scratch_high = (uint32_t)(end); } while (0)
+#else
+#define HUD_SCRATCH_NOTE(end) ((void)0)
+#endif
 extern int32_t bsp_render_hud_effect_texture_page_count(uint32_t *texture_page_count) __attribute__((weak));
 extern int32_t bsp_render_hud_effect_clut_base_words(uint32_t *clut_base_words) __attribute__((weak));
 #define HCU_BITMAP_RELEASE_KIND_LEASE 2u   /* = BSP_SRC_BITMAP_LEASE in render/bsp_render.h */
@@ -949,6 +958,7 @@ static hcu_bitmap_dispatch_status dispatch_multiply_request(hcu_bitmap_dispatch_
 		if (i == tex_pages) break;
 	}
 	if (page_first + tex_pages > scratch_pages) return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	HUD_SCRATCH_NOTE(page_first + tex_pages);
 	tbp = scratch_words / 64u + page_first * 32u;
 	tbw = (tex_w + 63u) / 64u;
 	cbp = clut_words / 64u + physical_slot * 4u;
@@ -1107,6 +1117,7 @@ static hcu_bitmap_dispatch_status dispatch_text_run(hcu_bitmap_dispatch_context 
 		if (i == tex_pages) break;
 	}
 	if (page_first + tex_pages > scratch_pages) return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	HUD_SCRATCH_NOTE(page_first + tex_pages);
 	tbp = scratch_words / 64u + page_first * 32u;
 	tbw = (tex_w + 63u) / 64u;
 	cbp = clut_words / 64u + physical_slot * 4u;
@@ -1888,6 +1899,7 @@ static hcu_bitmap_dispatch_status dispatch_radar_group(hcu_bitmap_dispatch_conte
 	for (page_first = 0; page_first + HCU_RADAR_PAGES <= pages; ++page_first)
 		if (!used_pages[page_first] && !used_pages[page_first + 1u]) break;
 	if (page_first + HCU_RADAR_PAGES > pages) return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	HUD_SCRATCH_NOTE(page_first + HCU_RADAR_PAGES);
 	scratch_words = words + page_first * HCU_BITMAP_PAGE_WORDS;
 	if (scratch_words / HCU_BITMAP_PAGE_WORDS + HCU_RADAR_PAGES > 512u)
 		return HCU_BITMAP_DISPATCH_E_CAPACITY;
@@ -1978,6 +1990,17 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 		!ctx->cache_readers || ctx->cache_reader_count < ctx->cache->max_keys ||
 		reader->generation != ctx->expected_generation)
 		return HCU_BITMAP_DISPATCH_E_ARGUMENT;
+#if defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE
+	{
+		static uint32_t calls;
+		uint32_t scratch_pages = 0;
+		if (++calls >= 300u && hcu_telemetry_event) {
+			if (bsp_render_hud_effect_texture_page_count) (void)bsp_render_hud_effect_texture_page_count(&scratch_pages);
+			hcu_telemetry_event(120u, s_hud_scratch_high, scratch_pages);
+			s_hud_scratch_high = 0; calls = 0;
+		}
+	}
+#endif
 	for (i = 0; i < reader->count; i++)
 		if (!reader->requests[i].screen_effect_mask && !reader->requests[i].screen_flash &&
 			!reader->requests[i].motion_marker && !reader->requests[i].button_glyph)

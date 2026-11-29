@@ -498,6 +498,7 @@ def main() -> None:
          f"WORLD_HCU_HEADLESS_RUNTIME_GUEST={1 if args.headless_runtime_guest else 0}",
          f"HCU_C3_PHASE_PROBE={1 if os.environ.get('HCU_C3_PHASE_PROBE') == '1' else 0}",
          f"HCU_C3_BITMAP_DEFER_PROBE={1 if os.environ.get('HCU_C3_BITMAP_DEFER_PROBE') == '1' else 0}",
+         f"HCU_TC_DEFER_TRACE={1 if os.environ.get('HCU_TC_DEFER_TRACE') == '1' else 0}",
          f"HCU_ONLINE_WORLD_PROBE={1 if os.environ.get('HCU_ONLINE_WORLD_PROBE') == '1' else 0}",
          f"EE_OPTFLAGS={optimization}", "parent-objects"], env=env)
 
