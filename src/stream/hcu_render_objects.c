@@ -609,6 +609,14 @@ int hcu_render_tex_page_reclaim_next(hcu_render_tex_pages *t, int (*fence_observ
 	return 0;
 }
 
+#if defined(HCU_RENDER_OBJECTS_EE) && defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE
+extern void hcu_telemetry_event(uint32_t code, uint32_t a, uint32_t b) __attribute__((weak));
+/* bipeds seen / dropped for a missing palette / hidden by the visibility rule / model miss, per 300 selects */
+static uint32_t s_bip_tr[4], s_bip_calls, s_bip_pal_high;
+#define BIP_TR(i) (s_bip_tr[(i)]++)
+#else
+#define BIP_TR(i) ((void)0)
+#endif
 int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view,
 	const hcu_render_objects_model *models, uint32_t model_count,
 	hcu_render_object_draw *out, uint32_t capacity, uint32_t *count,
@@ -647,13 +655,14 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 		if (oi >= snap->object_count) { if (pass == 0u) counters->failures++; continue; }
 		o = &snap->objects[oi];
 		if ((o->type == HCU_OBJECTS_TYPE_BIPED) != (pass == 0u)) continue;
+		if (pass == 0u) BIP_TR(0);
 		/* CE publishes the local player's unit and attached inventory with the
 		 * rest of the world. In first-person, it skips this biped and therefore
 		 * never enters its child list. Filter both the body and its descendants
 		 * only from this view; other players' attached weapons and loose world
 		 * weapons remain available. Camera mode is carried independently of FP
 		 * model-copy success; keep the older flag as a compatibility fallback. */
-		if (!hcu_render_objects_object_visible_with_frustum(snap, v, oi, frustum)) continue;
+		if (!hcu_render_objects_object_visible_with_frustum(snap, v, oi, frustum)) { if (pass == 0u) BIP_TR(2); continue; }
 		for (i = 0; i < emitted; i++)
 			if (out[i].object_index == oi) break;
 		if (i != emitted) { counters->deduped++; continue; }
@@ -668,7 +677,7 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 #endif
 			if (slot >= 0 && (uint32_t)slot >= model_count) slot = -1;
 			if (slot < 0) slot = hcu_render_objects_find_model(models, model_count, r->id);
-		if (slot < 0) { counters->model_misses++; counters->failures++; continue; }
+		if (slot < 0) { counters->model_misses++; counters->failures++; if (pass == 0u) BIP_TR(3); continue; }
 		/* the prepare step may already have chosen the stand-in; count every stand-in drawn while its full model is
 		 * resident */
 		slot = far_standin_slot(models, model_count, slot, v, o, r->id);
@@ -679,6 +688,7 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 			continue;
 		}
 		if ((o->flags & HCU_OBJECTS_FLAG_SKINNED) && o->palette_count == 0) {
+			if (pass == 0u) BIP_TR(1);
 			counters->failures++;
 			continue;
 		}
@@ -702,6 +712,15 @@ int hcu_render_objects_select(const halo_ps2_frame_snapshot *snap, uint32_t view
 		counters->model_hits++;
 		emitted++;
 	}
+	#if defined(HCU_RENDER_OBJECTS_EE) && defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE
+	if (snap->palette_count > s_bip_pal_high) s_bip_pal_high = snap->palette_count;
+	if (++s_bip_calls >= 300u && hcu_telemetry_event) {
+		hcu_telemetry_event(130u, (s_bip_tr[0] << 16) | (s_bip_tr[1] & 0xFFFFu), (s_bip_tr[2] << 16) | (s_bip_tr[3] & 0xFFFFu));
+		hcu_telemetry_event(131u, s_bip_pal_high, snap->view_count);
+		memset(s_bip_tr, 0, sizeof s_bip_tr);
+		s_bip_calls = 0u; s_bip_pal_high = 0u;
+	}
+#endif
 	*count = emitted;
 	return 0;
 }
@@ -2481,6 +2500,31 @@ static void fp_keep_budget(void)
 		if (s_slots[i].loaded && fp_keep_has_kind(i, 1)) bytes += s_slots[i].pool_size;
 	s_fp_keep_prev_ok = bytes <= (uint32_t)(((uint64_t)s_res.pool_bytes * OBJ_FP_KEEP_PERCENT) / 100u);
 }
+
+/* Player bodies. A biped model has no low-detail stand-in, so while it is not resident the body is not drawn at all and
+ * only the held weapon shows (another player, split screen or online, appeared as a floating gun). Every biped model
+ * the map uses is read at map load, before the first-person models, and is never evicted. Known by path at load
+ * (characters\..., not a first-person model) and by type from every snapshot biped afterwards. */
+static uint8_t s_body_keep[HCU_OBJECTS_MAX_MODELS];
+static int path_is_body_model(const char *path)
+{
+	return path && strncmp(path, "characters\\", 11) == 0 && !path_is_fp_model(path);
+}
+static void body_keep_note(const halo_ps2_frame_snapshot *snap)
+{
+	uint32_t oi, k;
+	for (oi = 0; oi < snap->object_count; oi++) {
+		uint32_t rid;
+		if (snap->objects[oi].type != HCU_OBJECTS_TYPE_BIPED || snap->objects[oi].resource_slot >= snap->resource_count)
+			continue;
+		rid = snap->resources[snap->objects[oi].resource_slot].id;
+		for (k = 0; k < s_slot_count && k < HCU_OBJECTS_MAX_MODELS; k++)
+			if (!s_slots[k].refused && !s_slots[k].entry->proxy && (s_slots[k].entry->source_datum & 0xFFFFu) == rid) {
+				s_body_keep[k] = 1u;
+				break;
+			}
+	}
+}
 /* One unloaded viewmodel per frame, at rank 0, without waiting for the rest of the visible set.
  * A rank 0-2 job already in flight is left alone. A rank-3 job is preempted between slices by
  * entry_request. Once resident, residency_frame keeps the slot at rank 0. */
@@ -2609,6 +2653,17 @@ static void floor_preload(void)
 			entry_request(s_profile, i, 0u, 1u);
 			if (s_slots[i].loaded) held += s_slots[i].pool_size;
 		}
+	/* Player bodies next, whole, before the first-person models fill the pool (see s_body_keep). */
+	for (i = 0; i < s_slot_count && i < HCU_OBJECTS_MAX_MODELS; i++) {
+		const obj_slot *s = &s_slots[i];
+		uint32_t need;
+		if (s->refused || !s->entry || s->entry->proxy || !path_is_body_model(s->entry->path)) continue;
+		s_body_keep[i] = 1u;
+		if (s->loaded || entry_need(s, &need) != 0 || pool_find(need) < 0) continue;
+		entry_request(s_profile, i, 0u, 1u);
+		printf("HALO_PS2_LOCAL body-preload %s loaded=%u bytes=%u\n", s->entry->path, (unsigned)s_slots[i].loaded,
+			(unsigned)s_slots[i].pool_size);
+	}
 	/* The first-person weapons and hands of the map. Picking a gun up used to start a sliced load of its viewmodel (48 KB a
 	 * frame, with a hash) that showed as a hitch and a gun that arrived late. They are read here, whole, into the empty
 	 * pool, while the load is still running; idle ones sit at rank 2 afterwards, so scenery cannot displace them. Only up to
@@ -2761,8 +2816,9 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 	/* The hands and the weapons each view last held stay resident at rank 0, drawn or not (dead, respawning, in a
 	 * vehicle): reloading them on respawn or on a weapon switch showed as an invisible gun or hands for frames. */
 	fp_keep_budget();
+	body_keep_note(snap);
 	for (i = 0; i < s_slot_count; i++)
-		if (s_slots[i].loaded && fp_keep_has(i)) s_slot_rank[i] = 0u;
+		if (s_slots[i].loaded && (fp_keep_has(i) || (i < HCU_OBJECTS_MAX_MODELS && s_body_keep[i]))) s_slot_rank[i] = 0u;
 	s_rank_frame = frame;
 	s_need_pin_seq = snap->sequence;
 	s_need_pin_gen = snap->map_generation;
@@ -2789,7 +2845,13 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 	 * Prewarm can preempt a rank-3 job before that job takes this frame's slice. */
 	for (i = 0; i < s_slot_count; i++)
 		if (need[i] && priority[i] == 0u) entry_request(s_profile, i, frame, 0u);
-	/* a kept viewmodel that is not resident (evicted before this rule, or not yet read) is read now, ahead of the rest */
+	/* a player body that is not resident is read first, then a kept viewmodel (evicted before this rule, or not yet
+	 * read), ahead of the rest */
+	for (i = 0; i < s_slot_count && i < HCU_OBJECTS_MAX_MODELS; i++)
+		if (!need[i] && !s_slots[i].loaded && !s_slots[i].refused && s_body_keep[i]) {
+			entry_request(s_profile, i, frame, 0u);
+			break;
+		}
 	for (i = 0; i < s_slot_count; i++)
 		if (!need[i] && !s_slots[i].loaded && !s_slots[i].refused && fp_keep_has(i)) {
 			entry_request(s_profile, i, frame, 0u);
@@ -5225,6 +5287,7 @@ int hcu_render_objects_load(const hcu_asset_profile_view *view, arena_t *arena,
 	memset(s_proxy_full, OBJ_NONE8, sizeof s_proxy_full);
 	memset(s_full_proxy, OBJ_NONE8, sizeof s_full_proxy);
 	fp_keep_reset();
+	memset(s_body_keep, 0, sizeof s_body_keep);
 	memset(s_slot_app, 0, sizeof s_slot_app);
 	for (i = 0; i < count; i++) {
 		uint32_t f;
