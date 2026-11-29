@@ -97,7 +97,15 @@ float hcu_views_fov_aspect(float view_aspect)
 
 float hcu_views_vertical_fov(float snapshot_vertical_fov)
 {
-	return s_windows > 1u ? 2.0f * atanf(HCU_VIEWS_SPLIT_HALF_TANGENT) : snapshot_vertical_fov;
+	/* With several windows CE publishes retail's vertical angle already narrowed by the view's zoom
+	 * (ps2_render.c, s_fov_zoom_ratios); use it as it is, else a scope would not zoom. Outside retail's
+	 * range (a stale or corrupt value) fall back to the unzoomed angle. */
+	if (s_windows > 1u) {
+		float unzoomed = 2.0f * atanf(HCU_VIEWS_SPLIT_HALF_TANGENT);
+		return (snapshot_vertical_fov > 0.01f && snapshot_vertical_fov <= unzoomed * 1.0001f)
+			? snapshot_vertical_fov : unzoomed;
+	}
+	return snapshot_vertical_fov;
 }
 
 float hcu_views_camera_aspect(float window_pixel_aspect)

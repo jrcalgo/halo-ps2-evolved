@@ -198,6 +198,9 @@ int main(void)
 		hcu_views_set_window_count(2u);
 		v = hcu_views_vertical_fov(slider_vfov);
 		CHECK(near(v * 57.29578f, 56.35f, 0.05f));
+		/* a zoomed view (CE publishes retail's angle narrowed by the zoom) keeps its narrower angle */
+		CHECK(near(hcu_views_vertical_fov(0.25f), 0.25f, 1e-6f));
+		hcu_views_set_window_count(2u);
 		/* a 2 player window: 512x224 buffer pixels */
 		a = hcu_views_camera_aspect(512.0f / 224.0f);
 		CHECK(near(a, 8.0f / 3.0f, 1e-3f));
