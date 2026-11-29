@@ -2446,6 +2446,41 @@ static int path_is_fp_model(const char *path)
 
 static uint32_t floor_pool_bytes(void);
 #define OBJ_FP_IDLE_RANK 2u
+/* Per view: the hands and the last two weapons held (the one in hand and the one before it, so a swap back is
+ * instant). Slot indices, OBJ_NONE8 when unknown; cleared on map load. */
+static uint8_t s_fp_keep[HALO_PS2_FRAME_MAX_VIEWS][3];
+static void fp_keep_reset(void) { memset(s_fp_keep, OBJ_NONE8, sizeof s_fp_keep); }
+static void fp_keep_note(uint32_t view, unsigned fp_kind, uint32_t slot)
+{
+	uint8_t *k;
+	if (view >= HALO_PS2_FRAME_MAX_VIEWS || slot >= HCU_OBJECTS_MAX_MODELS || slot >= OBJ_NONE8) return;
+	k = s_fp_keep[view];
+	if (fp_kind == 1u) { k[0] = (uint8_t)slot; return; }   /* hands */
+	if (k[1] == slot) return;
+	k[2] = k[1];
+	k[1] = (uint8_t)slot;
+}
+/* 1 when `slot` is a view's hands or weapon in hand; with `previous`, also a weapon held before. */
+static int fp_keep_has_kind(uint32_t slot, int previous)
+{
+	uint32_t v, j;
+	for (v = 0; v < HALO_PS2_FRAME_MAX_VIEWS; v++)
+		for (j = 0; j < (previous ? 3u : 2u); j++)
+			if (s_fp_keep[v][j] == slot) return 1;
+	return 0;
+}
+/* The previous weapons are kept only while all kept viewmodels stay within this share of the pool (four split-screen
+ * players with two guns each would otherwise fill it). */
+#define OBJ_FP_KEEP_PERCENT 40u
+static uint8_t s_fp_keep_prev_ok = 1u;
+static int fp_keep_has(uint32_t slot) { return fp_keep_has_kind(slot, s_fp_keep_prev_ok); }
+static void fp_keep_budget(void)
+{
+	uint32_t i, bytes = 0u;
+	for (i = 0; i < s_slot_count; i++)
+		if (s_slots[i].loaded && fp_keep_has_kind(i, 1)) bytes += s_slots[i].pool_size;
+	s_fp_keep_prev_ok = bytes <= (uint32_t)(((uint64_t)s_res.pool_bytes * OBJ_FP_KEEP_PERCENT) / 100u);
+}
 /* One unloaded viewmodel per frame, at rank 0, without waiting for the rest of the visible set.
  * A rank 0-2 job already in flight is left alone. A rank-3 job is preempted between slices by
  * entry_request. Once resident, residency_frame keeps the slot at rank 0. */
@@ -2580,10 +2615,13 @@ static void floor_preload(void)
 	 * OBJ_FP_PRELOAD_PERCENT of the pool, so the vehicles and the rest of the visible set keep room. */
 	{
 		uint32_t fp_loaded = 0u, fp_bytes = 0u;
+		/* pass 0: the hands (every first-person view draws them), pass 1: the weapons */
+		for (pass = 0; pass < 2u; pass++)
 		for (i = 0; i < s_slot_count; i++) {
 			const obj_slot *s = &s_slots[i];
 			uint32_t need;
 			if (s->loaded || s->refused || !s->entry || !path_is_fp_model(s->entry->path) || entry_need(s, &need) != 0) continue;
+			if ((strncmp(s->entry->path, "weapons\\", 8) == 0) != (pass == 1u)) continue;
 			if (s_res.pool_used + need > (uint32_t)(((uint64_t)s_res.pool_bytes * OBJ_FP_PRELOAD_PERCENT) / 100u) ||
 				pool_find(need) < 0) continue;
 			entry_request(s_profile, i, 0u, 1u);
@@ -2675,6 +2713,7 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 						(s_slots[k].entry->source_datum & 0xFFFFu) == rid) {
 						need[k] = 1;
 						priority[k] = 0u;
+						fp_keep_note(v, fp, k);
 						break;
 					}
 			}
@@ -2719,6 +2758,11 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 			s_slot_rank[i] > OBJ_FP_IDLE_RANK)
 			s_slot_rank[i] = OBJ_FP_IDLE_RANK;
 	(void)floor_protect();   /* resident floor slots (stand-ins, small models) are never victims */
+	/* The hands and the weapons each view last held stay resident at rank 0, drawn or not (dead, respawning, in a
+	 * vehicle): reloading them on respawn or on a weapon switch showed as an invisible gun or hands for frames. */
+	fp_keep_budget();
+	for (i = 0; i < s_slot_count; i++)
+		if (s_slots[i].loaded && fp_keep_has(i)) s_slot_rank[i] = 0u;
 	s_rank_frame = frame;
 	s_need_pin_seq = snap->sequence;
 	s_need_pin_gen = snap->map_generation;
@@ -2745,6 +2789,12 @@ static void residency_frame(const halo_ps2_frame_snapshot *snap, uint32_t frame,
 	 * Prewarm can preempt a rank-3 job before that job takes this frame's slice. */
 	for (i = 0; i < s_slot_count; i++)
 		if (need[i] && priority[i] == 0u) entry_request(s_profile, i, frame, 0u);
+	/* a kept viewmodel that is not resident (evicted before this rule, or not yet read) is read now, ahead of the rest */
+	for (i = 0; i < s_slot_count; i++)
+		if (!need[i] && !s_slots[i].loaded && !s_slots[i].refused && fp_keep_has(i)) {
+			entry_request(s_profile, i, frame, 0u);
+			break;
+		}
 	floor_prefetch(snap, frame);
 	fp_prewarm(frame);
 	/* Ranks 1-3 by rank, and within a rank the biggest-looking (nearest and largest) model first, since only one load runs
@@ -4634,7 +4684,10 @@ static void fp_tex_warm_one(void)
 			tex_image_t img;
 			if (slot_texture(s, (int)(s->tex_base + local), &img) != 0) continue;
 			if (!img.w || !img.h || (img.w & (img.w - 1)) || (img.h & (img.h - 1))) continue;
+			/* claimed as a first-person texture: it may use the first-person reserve and counts against it */
+			bsp_render_set_object_claim_priority(1);
 			(void)rb_object_tex0((unsigned)(s->tex_base + local), &img, 0);
+			bsp_render_set_object_claim_priority(0);
 			return;
 		}
 	}
@@ -5171,6 +5224,7 @@ int hcu_render_objects_load(const hcu_asset_profile_view *view, arena_t *arena,
 	}
 	memset(s_proxy_full, OBJ_NONE8, sizeof s_proxy_full);
 	memset(s_full_proxy, OBJ_NONE8, sizeof s_full_proxy);
+	fp_keep_reset();
 	memset(s_slot_app, 0, sizeof s_slot_app);
 	for (i = 0; i < count; i++) {
 		uint32_t f;

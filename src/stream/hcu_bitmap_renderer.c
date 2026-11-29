@@ -9,6 +9,11 @@ int32_t bsp_render_fence_observed(uint32_t kick_seq);
 /* Pages/CLUT slots kept free of non-HUD claims: ~13 resident HUD bitmaps, one to two pages each. */
 #define HCU_BITMAP_HUD_RESERVE_PAGES 40u   /* measured: the HUD holds 27-35 pages; 52 left 17-25 free pages no object could use */
 #define HCU_BITMAP_HUD_RESERVE_CLUT 16u
+/* The first-person gun and hands share the reserve (their entries count against it like the HUD's): the hands and the
+ * largest Blood Gulch gun take about 36 pages and 12 CLUT slots. World claims, made earlier in the frame, used to take
+ * every page, so the gun or hands drew in flat colour (dark) until the view changed. */
+#define HCU_BITMAP_FP_RESERVE_PAGES 32u
+#define HCU_BITMAP_FP_RESERVE_CLUT 12u
 
 static int aligned16(const void *p)
 {
@@ -128,7 +133,8 @@ int32_t hcu_bitmap_renderer_hook_emit(void *user, uint32_t frame, chain_t *geome
 	}
 	/* HUD bitmaps are claimed after the world and FX passes; without a reserve those passes hold every page and
 	 * CLUT slot and the HUD is deferred forever (NO_VICTIM). Applied every emit because tc_init clears it. */
-	tc_set_reserve(cache, HCU_BITMAP_HUD_RESERVE_PAGES, HCU_BITMAP_HUD_RESERVE_CLUT);
+	tc_set_reserve(cache, HCU_BITMAP_HUD_RESERVE_PAGES + HCU_BITMAP_FP_RESERVE_PAGES,
+		HCU_BITMAP_HUD_RESERVE_CLUT + HCU_BITMAP_FP_RESERVE_CLUT);
 	/* Idle capacity is what remains after the BSP packets; the dispatcher checks
 	 * each append and rolls back on overflow (fail-closed). */
 	r->dispatch->upload_chain = upload;
