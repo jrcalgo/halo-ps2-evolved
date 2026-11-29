@@ -129,9 +129,20 @@ static int fold_eq(const char *a, const char *b)
 }
 
 /* The base type (the game_type_grafix frame: 0 CTF, 1 king, 2 slayer, 3 oddball, 4 race), -1 when unknown, and the team flag. */
-static int game_type_of(const char *name, int *teams)
+static int game_type_of(const hcu_link_game *game, int *teams)
 {
-	*teams = 0;
+	const char *name = game ? game->game_type : "";
+	*teams = game && game->teams ? 1 : 0;
+	if (game) {
+		switch (game->engine) {
+		case 1: return 0; /* CTF */
+		case 2: return 2; /* Slayer engine, including custom variants */
+		case 3: return 3; /* Oddball */
+		case 4: return 1; /* King */
+		case 5: return 4; /* Race */
+		default: break;
+		}
+	}
 	if (fold_eq(name, "SLAYER")) return 2;
 	if (fold_eq(name, "TEAM SLAYER")) { *teams = 1; return 2; }
 	if (fold_eq(name, "CTF")) { *teams = 1; return 0; }
@@ -201,6 +212,8 @@ static int hook_list(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 	if (is_tag(op, T_LOOKING)) {
 		/* retail's own line while the list is empty, then what the Link is doing (the directory's state) */
 		const char *status = hcu_online_menu_status();
+		const char *editing = hcu_online_menu_editor_text();
+		if (editing) { set_text(c, o, editing, (unsigned)strlen(editing)); return 1; }
 		if (c->count > 0) { o->hide = 1; return 1; }
 		s = hcu_menu_ui_string(ui, op->a, op->b, &length);
 		snprintf(c->text, sizeof c->text, "%.*s\n\n%s", (int)length, s ? s : "", status);
@@ -216,6 +229,7 @@ static int hook_list(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 	if (is_tag(op, T_SCORE) || is_tag(op, T_SCORE_TYPE)) { o->hide = 1; return 1; }
 	if (is_tag(op, T_STATUS)) {
 		/* the package's line is 'Searching for available games...', wider than the screen edge allows from here */
+		if (hcu_online_menu_editor_text()) { set_text(c, o, "EDIT COMPANION", 14); return 1; }
 		if (!g) { set_text(c, o, "Searching...", 12); return 1; }
 		s = status_text(hcu_online_menu_block(c->selected));
 		set_text(c, o, s, (unsigned)strlen(s));
@@ -226,7 +240,7 @@ static int hook_list(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o)
 		int map;
 		if (!g) { o->hide = 1; return 1; }
 		map = hcu_online_map_index(g->map);
-		type = game_type_of(g->game_type, &teams);
+		type = game_type_of(g, &teams);
 		if (is_tag(op, T_MAP)) {
 			s = map >= 0 ? hcu_menu_ui_string(ui, (unsigned)c->pages->list_map_names, (unsigned)map, &length) : NULL;
 			if (s) set_text(c, o, s, length);
@@ -282,7 +296,7 @@ static int hook_pregame(void *user, const hcu_fe_op *op, hcu_menu_ui_override *o
 	if (is_tag(op, T_HEADER)) {
 		/* the header art has SELECT TEAMS and ENLISTED PLAYERS frames: teams when the joined game has them */
 		int teams = 0;
-		if (host) (void)game_type_of(host->game_type, &teams);
+			if (host) (void)game_type_of(host, &teams);
 		o->frame = teams ? 0 : 1;
 		return 1;
 	}
@@ -369,7 +383,7 @@ void hcu_menu_link_prefetch(hcu_menu_pages *pages, const hcu_main_menu_state *st
 		c.pages = pages; c.state = state;
 		list_window(&c);
 		if (c.game) {
-			int teams, map = hcu_online_map_index(c.game->map), type = game_type_of(c.game->game_type, &teams);
+			int teams, map = hcu_online_map_index(c.game->map), type = game_type_of(c.game, &teams);
 			if (map >= 0) want_bitmap_frame(pages, video, dma_storage, dma_bytes, s_tags.bitmap_maps, (unsigned)map);
 			if (type >= 0) want_bitmap_frame(pages, video, dma_storage, dma_bytes, s_tags.bitmap_types, (unsigned)type);
 		}

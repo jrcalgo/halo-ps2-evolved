@@ -369,6 +369,24 @@ static void hcu_chain_to_gameplay(void)
 	if (session->map >= HCU_MP_MAP_COUNT)
 		return;
 	chosen = &hcu_mp_maps[session->map];
+	if (hcu_online_launch_pending()) {
+		int requested = hcu_online_map_index(hcu_online_launch_map());
+		if (requested < 0 || !hcu_online_map_installed((unsigned)requested)) {
+			printf("HALO_PS2_FAIL online map unavailable map=%s\n", hcu_online_launch_map());
+			return;
+		}
+		chosen = &hcu_mp_maps[requested];
+		game_type = hcu_online_launch_game_type();
+		if (session->map != (unsigned)requested)
+			printf("HALO_PS2_LOCAL online map handoff corrected requested=%s selected=%s\n",
+				chosen->name, hcu_mp_maps[session->map].name);
+		if (!hcu_mp_map_supports((unsigned)requested, game_type)) {
+			printf("HALO_PS2_FAIL online mode unavailable map=%s mode=%u\n", chosen->name, game_type);
+			return;
+		}
+		strncpy(scenario, chosen->scenario, sizeof scenario - 1);
+		scenario[sizeof scenario - 1] = '\0';
+	}
 	elf = hcu_chain_elf(chosen, host_elf, sizeof host_elf);
 	probe = open(elf, O_RDONLY);
 	if (probe < 0) {
@@ -383,6 +401,8 @@ static void hcu_chain_to_gameplay(void)
 	snprintf(render_profile, sizeof render_profile, "%u", hcu_main_menu_selected_render_profile());
 	snprintf(fov_text, sizeof fov_text, "%u", hcu_main_menu_selected_fov());
 	hcu_chain_rules_from_menu(&session->variant, rules);
+	if (hcu_online_launch_pending())
+		rules[HCU_RULE_GAME] = (unsigned char)game_type;
 	if (rules[HCU_RULE_GAME] != (unsigned char)game_type)
 		rules[HCU_RULE_GAME] = (unsigned char)game_type;
 	if (!hcu_chain_rules_format(rules, rules_text, (int)sizeof rules_text))

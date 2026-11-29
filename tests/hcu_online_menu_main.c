@@ -38,6 +38,17 @@ int main(void)
 	memcpy(state.profiles[0].name, "Chief", 5);
 	hcu_online_menu_enter(&state);
 	CHECK(strcmp(hcu_online_menu_endpoint(), "192.168.1.224:6467") == 0);
+	hcu_online_menu_toggle_editor(&state);
+	CHECK(hcu_online_menu_editor_text() != NULL);
+	hcu_online_menu_step(&state, 1, 0, 0, 0, 0, 0); /* port field */
+	hcu_online_menu_step(&state, 0, 0, 0, 1, 0, 0);
+	hcu_online_menu_step(&state, 0, 0, 0, 0, 1, 0);
+	CHECK(state.link_port == 6468 && hcu_online_menu_take_settings_changed());
+	CHECK(strcmp(hcu_online_menu_endpoint(), "192.168.1.224:6468") == 0);
+	hcu_online_menu_toggle_editor(&state);
+	hcu_online_menu_step(&state, 0, 0, 0, 1, 0, 0);
+	hcu_online_menu_step(&state, 0, 0, 0, 0, 0, 1); /* cancel */
+	CHECK(strcmp(state.link_host, "192.168.1.224") == 0);
 
 	/* no games: no rows, the cursor stays at 0, Cross and the D-pad do nothing */
 	CHECK(hcu_online_menu_row_count() == 0 && hcu_online_menu_selected() == 0);

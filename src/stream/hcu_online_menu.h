@@ -11,6 +11,10 @@ int hcu_online_type_blocked(const char *game_type);
 
 void hcu_online_menu_enter(hcu_main_menu_state *state);
 void hcu_online_menu_refresh(hcu_main_menu_state *state);
+/* Triangle edits the four IPv4 octets and TCP port; Cross saves, Circle cancels. */
+void hcu_online_menu_toggle_editor(hcu_main_menu_state *state);
+const char *hcu_online_menu_editor_text(void);
+int hcu_online_menu_take_settings_changed(void);
 enum hcu_main_menu_action hcu_online_menu_step(hcu_main_menu_state *state,
 	int up, int down, int left, int right, int confirm, int back);
 
@@ -32,6 +36,8 @@ const char *hcu_online_menu_title(void);
 int hcu_online_launch_pending(void);
 const char *hcu_online_launch_host(void);
 unsigned hcu_online_launch_port(void);
+const char *hcu_online_launch_map(void);
+unsigned hcu_online_launch_game_type(void);
 const char *hcu_online_launch_token(void);
 
 #endif

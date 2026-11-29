@@ -371,18 +371,18 @@ def main() -> None:
             closure_suffix += "-camo"
         if os.environ.get("HCU_DEBUG_TELEPORTER") == "1":
             closure_suffix += "-teleporter"
-        if os.environ.get("HCU_DEBUG_ZOOM") == "1":
-            closure_suffix += "-zoom"
-        if os.environ.get("HCU_DEBUG_FLASHLIGHT") == "1":
-            closure_suffix += "-flashlight"
-        if os.environ.get("HCU_DEBUG_VEHICLE_EXIT") == "1":
-            closure_suffix += "-vehicle-exit"
         if os.environ.get("HCU_DEBUG_PROMPT") == "1":
             closure_suffix += "-prompt"
         if os.environ.get("HCU_DEBUG_FIRE") == "1":
             closure_suffix += "-fire"
         if os.environ.get("HCU_ENGINE_TELEMETRY") == "1":
             closure_suffix += "-engine-telemetry"
+        if os.environ.get("HCU_DEBUG_ZOOM") == "1":
+            closure_suffix += "-zoom"
+        if os.environ.get("HCU_DEBUG_FLASHLIGHT") == "1":
+            closure_suffix += "-flashlight"
+        if os.environ.get("HCU_DEBUG_VEHICLE_EXIT") == "1":
+            closure_suffix += "-vehicle-exit"
         if os.environ.get("HCU_DEBUG_FLASH") == "1":
             closure_suffix += "-flash"
         if os.environ.get("HCU_C3_SESSION_TRACE") == "1":
@@ -498,6 +498,7 @@ def main() -> None:
          f"WORLD_HCU_HEADLESS_RUNTIME_GUEST={1 if args.headless_runtime_guest else 0}",
          f"HCU_C3_PHASE_PROBE={1 if os.environ.get('HCU_C3_PHASE_PROBE') == '1' else 0}",
          f"HCU_C3_BITMAP_DEFER_PROBE={1 if os.environ.get('HCU_C3_BITMAP_DEFER_PROBE') == '1' else 0}",
+         f"HCU_ONLINE_WORLD_PROBE={1 if os.environ.get('HCU_ONLINE_WORLD_PROBE') == '1' else 0}",
          f"EE_OPTFLAGS={optimization}", "parent-objects"], env=env)
 
     parent_objects = sorted(parent_output.rglob("*.o"))
@@ -575,7 +576,8 @@ def main() -> None:
         "-L" + str(prefix / "ps2sdk/ee/lib"), "-o", str(gameplay_elf),
         *[str(path) for path in gameplay_objects], *[str(path) for path in hcu_objects],
         "-ldraw", "-lgraph", "-lpacket2", "-ldma", "-ldebug", "-lpad",
-        "-lmtap", "-lfileXio", "-lpatches", "-lsdr", "-lmc", "-lcdvd", "-lm",
+        "-lmtap", "-lfileXio", "-lpatches", "-lsdr", "-lmc", "-lcdvd",
+        "-lps2ip", "-lnetman", "-lm",
     ]
     if args.boot_diagnostics:
         gameplay_command[1:1] = ["-Wl,-e,hcu_boot_entry", "-Wl,--wrap,_libcglue_init", "-Wl,--wrap,SetupHeap", "-Wl,--wrap,_InitSys", "-Wl,--wrap,_libcglue_args_parse", "-Wl,--wrap,InitAlarm", "-Wl,--wrap,_ps2sdk_init_timer", "-Wl,--wrap,InitThread", "-Wl,--wrap,InitExecPS2", "-Wl,--wrap,InitTLBFunctions"]

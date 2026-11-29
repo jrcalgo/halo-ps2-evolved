@@ -15,6 +15,8 @@ extern const char *hcu_link_load_mode(void);
 static int (*s_probe)(unsigned map_index);
 static int s_launch;
 static char s_launch_host[16];
+static char s_launch_map[32];
+static unsigned s_launch_game_type;
 static char s_launch_token[40];
 static unsigned s_launch_port = HCU_LINK_PORT_DEFAULT;
 static char s_endpoint[16];
@@ -24,6 +26,40 @@ static int s_have_selection;
 static uint32_t s_selected_id;
 static hcu_link_game s_joined;
 static int s_joined_valid;
+static int s_editing, s_edit_field, s_edit_changed;
+static unsigned s_edit_octet[4], s_edit_port;
+static char s_edit_text[96];
+
+void hcu_online_menu_toggle_editor(hcu_main_menu_state *state)
+{
+	unsigned a, b, c, d;
+	if (!state || hcu_link_in_lobby()) return;
+	if (s_editing) { s_editing = 0; return; }
+	if (sscanf(state->link_host, "%u.%u.%u.%u", &a, &b, &c, &d) != 4 ||
+		a > 255u || b > 255u || c > 255u || d > 255u) return;
+	s_edit_octet[0] = a; s_edit_octet[1] = b;
+	s_edit_octet[2] = c; s_edit_octet[3] = d;
+	s_edit_port = state->link_port ? state->link_port : HCU_LINK_PORT_DEFAULT;
+	s_edit_field = 0;
+	s_editing = 1;
+}
+
+const char *hcu_online_menu_editor_text(void)
+{
+	if (!s_editing) return NULL;
+	snprintf(s_edit_text, sizeof s_edit_text,
+		"COMPANION %u.%u.%u.%u:%u\n%s %d  UP/DOWN FIELD  LEFT/RIGHT VALUE  CROSS SAVE",
+		s_edit_octet[0], s_edit_octet[1], s_edit_octet[2], s_edit_octet[3],
+		s_edit_port, s_edit_field == 4 ? "PORT" : "OCTET", s_edit_field == 4 ? 0 : s_edit_field + 1);
+	return s_edit_text;
+}
+
+int hcu_online_menu_take_settings_changed(void)
+{
+	int changed = s_edit_changed;
+	s_edit_changed = 0;
+	return changed;
+}
 
 static int default_probe(unsigned map_index)
 {
@@ -76,53 +112,30 @@ int hcu_online_type_blocked(const char *game_type)
 		fold_eq(game_type, "PASSWORD");
 }
 
-static int fold_has(const char *text, const char *needle)
-{
-	unsigned i, n;
-	if (!text || !needle || !needle[0]) return 0;
-	for (n = 0; needle[n]; ++n) {}
-	for (i = 0; text[i]; ++i) {
-		unsigned j;
-		for (j = 0; j < n; ++j) {
-			unsigned char ca = (unsigned char)text[i + j];
-			unsigned char cb = (unsigned char)needle[j];
-			if (!ca) return 0;
-			if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
-			if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
-			if (ca != cb) break;
-		}
-		if (j == n) return 1;
-	}
-	return 0;
-}
-
 /* Same names the companion keeps. Co-op has no campaign on this cart. */
-static int mode_supported(const char *mode)
+static int mode_supported(const char *mode, unsigned engine)
 {
-	if (!mode || !mode[0]) return 0;
-	if (fold_has(mode, "co-op") || fold_has(mode, "coop") || fold_has(mode, "campaign"))
-		return 0;
-	if (fold_has(mode, "ctf") || fold_has(mode, "race") || fold_has(mode, "oddball") ||
-		fold_has(mode, "king") || fold_has(mode, "koth") || fold_has(mode, "hill"))
-		return 1;
-	if (fold_has(mode, "infect") || fold_has(mode, "zombie") || fold_has(mode, "lone wolf") ||
-		fold_has(mode, "lonewolf"))
-		return 1;
-	return fold_has(mode, "slay") || fold_has(mode, "swat") || fold_has(mode, "gun game") ||
-		fold_has(mode, "gungame") || fold_has(mode, "sniper") || fold_has(mode, "marksm") ||
-		fold_has(mode, "ffa");
+	if (engine >= 1 && engine <= 5) return 1;
+	return fold_eq(mode, "SLAYER") || fold_eq(mode, "TEAM SLAYER") ||
+		fold_eq(mode, "CTF") || fold_eq(mode, "ODDBALL") ||
+		fold_eq(mode, "KING") || fold_eq(mode, "RACE");
 }
 
-static unsigned mode_game_type(const char *mode, int teams)
+static unsigned mode_game_type(const char *mode, int teams, unsigned engine)
 {
-	if (fold_has(mode, "ctf")) return HCU_GAME_CTF;
-	if (fold_has(mode, "race")) return HCU_GAME_RACE;
-	if (fold_has(mode, "oddball")) return HCU_GAME_ODDBALL;
-	if (fold_has(mode, "king") || fold_has(mode, "koth") || fold_has(mode, "hill"))
-		return HCU_GAME_KING;
-	if (teams || fold_has(mode, "team") || fold_has(mode, "infect") || fold_has(mode, "zombie"))
-		return HCU_GAME_TEAM_SLAYER;
-	return HCU_GAME_SLAYER;
+	switch (engine) {
+	case 1: return HCU_GAME_CTF;
+	case 2: return teams ? HCU_GAME_TEAM_SLAYER : HCU_GAME_SLAYER;
+	case 3: return HCU_GAME_ODDBALL;
+	case 4: return HCU_GAME_KING;
+	case 5: return HCU_GAME_RACE;
+	default: break;
+	}
+	if (fold_eq(mode, "CTF")) return HCU_GAME_CTF;
+	if (fold_eq(mode, "ODDBALL")) return HCU_GAME_ODDBALL;
+	if (fold_eq(mode, "KING")) return HCU_GAME_KING;
+	if (fold_eq(mode, "RACE")) return HCU_GAME_RACE;
+	return teams || fold_eq(mode, "TEAM SLAYER") ? HCU_GAME_TEAM_SLAYER : HCU_GAME_SLAYER;
 }
 
 /* Why this row cannot be joined, or NULL when Cross may join it. */
@@ -136,7 +149,10 @@ static const char *row_block(const hcu_link_game *game)
 	map_index = hcu_online_map_index(game->map);
 	if (map_index < 0 || !hcu_online_map_installed((unsigned)map_index))
 		return "NOT INSTALLED";
-	if (!mode_supported(game->game_type)) return "UNSUPPORTED";
+	if (!mode_supported(game->game_type, game->engine)) return "UNSUPPORTED";
+	if (!hcu_mp_map_supports((unsigned)map_index,
+		mode_game_type(game->game_type, game->teams, game->engine)))
+		return "UNSUPPORTED";
 	if (game->most && game->players >= game->most) return "FULL";
 	return NULL;
 }
@@ -148,7 +164,11 @@ void hcu_online_menu_enter(hcu_main_menu_state *state)
 	s_row = 0;
 	s_have_selection = 0;
 	s_joined_valid = 0;
+	s_editing = 0;
+	s_edit_changed = 0;
 	s_launch = 0;
+	s_launch_map[0] = '\0';
+	s_launch_game_type = HCU_GAME_SLAYER;
 	s_launch_token[0] = '\0';
 	strncpy(s_endpoint, host, sizeof s_endpoint - 1);
 	s_endpoint[sizeof s_endpoint - 1] = '\0';
@@ -220,7 +240,33 @@ enum hcu_main_menu_action hcu_online_menu_step(hcu_main_menu_state *state,
 {
 	char map[32];
 	int teams = 0, team = 0, count;
-	(void)left;
+	if (s_editing) {
+		if (back) { s_editing = 0; return HCU_MAIN_MENU_ACTION_NONE; }
+		if (up) s_edit_field = (s_edit_field + 4) % 5;
+		if (down) s_edit_field = (s_edit_field + 1) % 5;
+		if (left || right) {
+			int step = right ? 1 : -1;
+			if (s_edit_field == 4)
+				s_edit_port = (unsigned)((int)s_edit_port + step < 1 ? 65535 :
+					(int)s_edit_port + step > 65535 ? 1 : (int)s_edit_port + step);
+			else
+				s_edit_octet[s_edit_field] = (s_edit_octet[s_edit_field] + (right ? 1u : 255u)) & 255u;
+		}
+		if (confirm && state) {
+			snprintf(state->link_host, sizeof state->link_host, "%u.%u.%u.%u",
+				s_edit_octet[0], s_edit_octet[1], s_edit_octet[2], s_edit_octet[3]);
+			state->link_port = (uint16_t)s_edit_port;
+			strncpy(s_endpoint, state->link_host, sizeof s_endpoint - 1);
+			s_endpoint[sizeof s_endpoint - 1] = '\0';
+			s_endpoint_port = s_edit_port;
+			s_edit_changed = 1;
+			s_editing = 0;
+			hcu_link_net_disconnect();
+			hcu_link_reset();
+			hcu_online_menu_refresh(state);
+		}
+		return HCU_MAIN_MENU_ACTION_NONE;
+	}
 	if (back) {
 		/* In the pregame, back leaves the game and the server list follows when the Link answers. */
 		if (hcu_link_in_lobby()) {
@@ -243,25 +289,34 @@ enum hcu_main_menu_action hcu_online_menu_step(hcu_main_menu_state *state,
 			hcu_link_set_status("THE SERVER DID NOT ADMIT THIS CONSOLE");
 			return HCU_MAIN_MENU_ACTION_NONE;
 		}
-		if (index >= 0 && hcu_online_map_installed((unsigned)index) && state) {
+		if (!mode_supported(hcu_link_load_mode(), hcu_link_load_engine())) {
+			hcu_link_set_status("THAT MODE IS NOT SUPPORTED");
+			hcu_link_queue_leave();
+			return HCU_MAIN_MENU_ACTION_NONE;
+		}
+		if (index >= 0 && hcu_online_map_installed((unsigned)index) &&
+			state) {
 			const char *mode = hcu_link_load_mode();
-			unsigned played = mode_game_type(mode, teams);
-			if (!hcu_mp_map_supports((unsigned)index, played))
-				played = HCU_GAME_SLAYER;
-			if (played == HCU_GAME_CTF) teams = 1;
+			unsigned played = mode_game_type(mode, teams, hcu_link_load_engine());
+			if (!hcu_mp_map_supports((unsigned)index, played)) {
+				hcu_link_set_status("THIS MAP DOES NOT SUPPORT THAT MODE");
+				hcu_link_queue_leave();
+				return HCU_MAIN_MENU_ACTION_NONE;
+			}
 			state->session.map = (uint8_t)index;
 			state->session.variant.valid = 1;
 			state->session.variant.game_type = (uint8_t)played;
-			state->session.variant.teams = (uint8_t)(played == HCU_GAME_CTF ||
-				played == HCU_GAME_TEAM_SLAYER || teams);
-			state->session.variant.king_moving_hill =
-				(uint8_t)(played == HCU_GAME_KING && fold_has(mode, "moving"));
+			state->session.variant.teams = (uint8_t)teams;
+			state->session.variant.king_moving_hill = 0;
 			state->session.variant.vehicle_set = 1; /* NONE: the Link owns the vehicles */
 			/* One local pad. The match roster is the companion scoreboard. */
 			state->player_count = 1;
 			state->session.player_count = 1;
 			state->edit_gametypes = 0;
 			s_launch = 1;
+			s_launch_game_type = played;
+			strncpy(s_launch_map, map, sizeof s_launch_map - 1);
+			s_launch_map[sizeof s_launch_map - 1] = '\0';
 			strncpy(s_launch_host, state->link_host, sizeof s_launch_host - 1);
 			s_launch_host[sizeof s_launch_host - 1] = '\0';
 			s_launch_port = state->link_port ? state->link_port : HCU_LINK_PORT_DEFAULT;
@@ -389,4 +444,6 @@ const char *hcu_online_menu_title(void)
 int hcu_online_launch_pending(void) { return s_launch; }
 const char *hcu_online_launch_host(void) { return s_launch_host; }
 unsigned hcu_online_launch_port(void) { return s_launch_port; }
+const char *hcu_online_launch_map(void) { return s_launch_map; }
+unsigned hcu_online_launch_game_type(void) { return s_launch_game_type; }
 const char *hcu_online_launch_token(void) { return s_launch_token; }

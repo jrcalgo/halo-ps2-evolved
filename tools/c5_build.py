@@ -334,7 +334,8 @@ def stage_link(env: dict[str, str], parent_objects: list[Path]) -> Path:
          "-Wl,-Map," + str(map_file), "-Wl,-zmax-page-size=128",
          "-L" + str(prefix / "ps2sdk/ee/lib"), "-o", str(GUEST_ELF),
          *map(str, parent_objects), *map(str, closure_units),
-         "-ldraw", "-lgraph", "-lpacket2", "-ldma", "-ldebug", "-lpad", "-lmtap", "-lfileXio", "-lpatches", "-lm"],
+         "-ldraw", "-lgraph", "-lpacket2", "-ldma", "-ldebug", "-lpad", "-lmtap", "-lfileXio", "-lpatches",
+         "-lps2ip", "-lnetman", "-lm"],
         env)
     return GUEST_ELF
 

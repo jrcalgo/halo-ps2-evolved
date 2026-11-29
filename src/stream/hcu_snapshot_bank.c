@@ -532,5 +532,9 @@ int halo_ps2_frame_snapshot_find_object(const halo_ps2_frame_snapshot *snapshot,
 
 int halo_ps2_frame_snapshot_commit(halo_ps2_frame_snapshot *snapshot)
 {
+	extern void hcu_online_publish_remotes(halo_ps2_frame_snapshot *snapshot)
+		__attribute__((weak));
+	if (hcu_online_publish_remotes)
+		hcu_online_publish_remotes(snapshot);
 	return hcu_snapshot_bank_commit(snapshot);
 }
