@@ -25,19 +25,19 @@ typedef struct hcu_mp_map {
 } hcu_mp_map;
 
 static const hcu_mp_map hcu_mp_maps[HCU_MP_MAP_COUNT] = {
-	{ "BATTLE CREEK", "beavercreek", "levels\\test\\beavercreek\\beavercreek", "cdrom0:\\E\\HPS2_C3_BEAVERCR.ELF;1", 63u },
-	{ "SIDEWINDER", "sidewinder", "levels\\test\\sidewinder\\sidewinder", "cdrom0:\\E\\HPS2_C3_SIDEWIND.ELF;1", 63u },
-	{ "DAMNATION", "damnation", "levels\\test\\damnation\\damnation", "cdrom0:\\E\\HPS2_C3_DAMNATIO.ELF;1", 63u },
-	{ "RAT RACE", "ratrace", "levels\\test\\ratrace\\ratrace", "cdrom0:\\E\\HPS2_C3_RATRACE.ELF;1", 63u },
-	{ "PRISONER", "prisoner", "levels\\test\\prisoner\\prisoner", "cdrom0:\\E\\HPS2_C3_PRISONER.ELF;1", 63u },
-	{ "HANG 'EM HIGH", "hangemhigh", "levels\\test\\hangemhigh\\hangemhigh", "cdrom0:\\E\\HPS2_C3_HANGEMHI.ELF;1", 63u },
-	{ "CHILL OUT", "chillout", "levels\\test\\chillout\\chillout", "cdrom0:\\E\\HPS2_C3_CHILLOUT.ELF;1", 63u },
-	{ "DERELICT", "carousel", "levels\\test\\carousel\\carousel", "cdrom0:\\E\\HPS2_C3_CAROUSEL.ELF;1", 63u },
-	{ "BOARDING ACTION", "boardingaction", "levels\\test\\boardingaction\\boardingaction", "cdrom0:\\E\\HPS2_C3_BOARDING.ELF;1", 63u },
-	{ "BLOOD GULCH", "bloodgulch", "levels\\test\\bloodgulch\\bloodgulch", "cdrom0:\\E\\HPS2_C3_BLOODGUL.ELF;1", 63u },
-	{ "WIZARD", "wizard", "levels\\test\\wizard\\wizard", "cdrom0:\\E\\HPS2_C3_WIZARD.ELF;1", 63u },
-	{ "CHIRON TL-34", "putput", "levels\\test\\putput\\putput", "cdrom0:\\E\\HPS2_C3_PUTPUT.ELF;1", 63u },
-	{ "LONGEST", "longest", "levels\\test\\longest\\longest", "cdrom0:\\E\\HPS2_C3_LONGEST.ELF;1", 63u },
+	{ "BATTLE CREEK", "beavercreek", "levels\\test\\beavercreek\\beavercreek", "cdrom0:\\E\\BEAVERCR.ELF;1", 63u },
+	{ "SIDEWINDER", "sidewinder", "levels\\test\\sidewinder\\sidewinder", "cdrom0:\\E\\SIDEWIND.ELF;1", 63u },
+	{ "DAMNATION", "damnation", "levels\\test\\damnation\\damnation", "cdrom0:\\E\\DAMNATIO.ELF;1", 63u },
+	{ "RAT RACE", "ratrace", "levels\\test\\ratrace\\ratrace", "cdrom0:\\E\\RATRACE.ELF;1", 63u },
+	{ "PRISONER", "prisoner", "levels\\test\\prisoner\\prisoner", "cdrom0:\\E\\PRISONER.ELF;1", 63u },
+	{ "HANG 'EM HIGH", "hangemhigh", "levels\\test\\hangemhigh\\hangemhigh", "cdrom0:\\E\\HANGEMHI.ELF;1", 63u },
+	{ "CHILL OUT", "chillout", "levels\\test\\chillout\\chillout", "cdrom0:\\E\\CHILLOUT.ELF;1", 63u },
+	{ "DERELICT", "carousel", "levels\\test\\carousel\\carousel", "cdrom0:\\E\\CAROUSEL.ELF;1", 63u },
+	{ "BOARDING ACTION", "boardingaction", "levels\\test\\boardingaction\\boardingaction", "cdrom0:\\E\\BOARDING.ELF;1", 63u },
+	{ "BLOOD GULCH", "bloodgulch", "levels\\test\\bloodgulch\\bloodgulch", "cdrom0:\\E\\BLOODGUL.ELF;1", 63u },
+	{ "WIZARD", "wizard", "levels\\test\\wizard\\wizard", "cdrom0:\\E\\WIZARD.ELF;1", 63u },
+	{ "CHIRON TL-34", "putput", "levels\\test\\putput\\putput", "cdrom0:\\E\\PUTPUT.ELF;1", 63u },
+	{ "LONGEST", "longest", "levels\\test\\longest\\longest", "cdrom0:\\E\\LONGEST.ELF;1", 63u },
 };
 
 static inline int hcu_mp_map_supports(unsigned map, unsigned game_type)

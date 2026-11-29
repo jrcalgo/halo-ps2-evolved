@@ -78,7 +78,7 @@ class MpMap:
 
     @property
     def elf_iso(self) -> str:
-        return f"HPS2_C3_{self.token}.ELF"
+        return f"{self.token}.ELF"
 
     @property
     def elf_path(self) -> str:
