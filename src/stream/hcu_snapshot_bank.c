@@ -44,8 +44,16 @@ static uint32_t float_bits(float value)
 	hcu_snapshot_bank_last_rejection.fx_request = *(request); \
 } while (0)
 #else
+#if defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE
+/* diagnostic builds: the validator line and index of the last rejection, sent as telemetry EVENT 140 */
+static uint32_t s_rej_line, s_rej_idx;
+#define TRACE_REJECT(code, idx, k, a, b) (s_rej_line = (uint32_t)(code), s_rej_idx = (uint32_t)(idx))
+#define TRACE_FX_REJECT(code, idx, request) TRACE_REJECT((code), (idx), 0, 0, 0)
+extern void hcu_telemetry_event(uint32_t code, uint32_t a, uint32_t b) __attribute__((weak));
+#else
 #define TRACE_REJECT(code, idx, k, a, b) ((void)0)
 #define TRACE_FX_REJECT(code, idx, request) ((void)0)
+#endif
 #endif
 
 enum { REJECT_VERSION=1, REJECT_COUNTS=2, REJECT_TIME=3, REJECT_RESOURCE=4,
@@ -439,8 +447,40 @@ static int validate_snapshot(const halo_ps2_frame_snapshot *s)
 	return 1;
 }
 
+/* One view's bad camera must not reject the frame: in split screen that froze every view (a dead player's camera
+ * came with a zero FOV until respawn). Range values get defaults; a view whose position or basis is not finite is
+ * switched off when another view stays active. A lone view that cannot be drawn still rejects the frame. */
+static void repair_view_cameras(halo_ps2_frame_snapshot *s)
+{
+	unsigned i, active = 0u, bad = 0u;
+	if (s->view_count > HALO_PS2_FRAME_MAX_VIEWS) return;
+	for (i = 0; i < s->view_count; ++i) {
+		halo_ps2_snapshot_camera *c = &s->views[i].camera;
+		int fixed = 0;
+		if (!(s->views[i].flags & HALO_PS2_FRAME_VIEW_ACTIVE)) continue;
+		if (!(c->vertical_field_of_view > 0.0f && c->vertical_field_of_view < 3.1415927f))
+			{ c->vertical_field_of_view = 1.2217305f; fixed = 1; }
+		if (!(c->z_near > 0.0f && isfinite(c->z_near))) { c->z_near = 0.05f; fixed = 1; }
+		if (!(c->z_far > c->z_near && isfinite(c->z_far))) { c->z_far = 2000.0f; fixed = 1; }
+		if (fixed) s_stats.camera_repairs++;
+		active++;
+		if (!finite3(c->position) || !finite3(c->forward) || !finite3(c->up)) bad++;
+	}
+	if (!bad || bad == active) return;
+	for (i = 0; i < s->view_count; ++i) {
+		halo_ps2_snapshot_camera *c = &s->views[i].camera;
+		if ((s->views[i].flags & HALO_PS2_FRAME_VIEW_ACTIVE) &&
+			(!finite3(c->position) || !finite3(c->forward) || !finite3(c->up))) {
+			s->views[i].flags = 0u;
+			s_stats.views_dropped++;
+		}
+	}
+}
+
 int hcu_snapshot_bank_commit(halo_ps2_frame_snapshot *snapshot)
 {
+	if (snapshot && s_writing != BANK_NONE && snapshot == s_slots[s_writing])
+		repair_view_cameras(snapshot);
 	if (snapshot && s_writing != BANK_NONE && snapshot == s_slots[s_writing])
 		snapshot->map_generation = s_map_generation;
 	/* Publication never replaces a bank that still has readers. begin_write
@@ -448,6 +488,31 @@ int hcu_snapshot_bank_commit(halo_ps2_frame_snapshot *snapshot)
 	if (!snapshot || s_writing == BANK_NONE || snapshot != s_slots[s_writing] ||
 		s_state[s_writing].readers != 0u || !validate_snapshot(snapshot)) {
 		s_stats.commit_rejects++;
+#if defined(HALO_PS2_TC_DEFER_TRACE) && HALO_PS2_TC_DEFER_TRACE && \
+	!((defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE) || \
+	  (defined(HALO_PS2_C3_SESSION_TRACE) && HALO_PS2_C3_SESSION_TRACE))
+		if (hcu_telemetry_event && (s_stats.commit_rejects <= 5u || s_stats.commit_rejects % 30u == 0u))
+		{
+			hcu_telemetry_event(140u, s_rej_line, s_rej_idx | (snapshot ? (uint32_t)snapshot->view_count << 16 : 0u));
+			if (snapshot && s_rej_idx < HALO_PS2_FRAME_MAX_VIEWS) {
+				const halo_ps2_frame_view *rv = &snapshot->views[s_rej_idx];
+				uint32_t w[8]; unsigned q;
+				const float f[8] = { rv->camera.vertical_field_of_view, rv->camera.z_near, rv->camera.z_far,
+					rv->camera.position[0], rv->camera.forward[0], rv->camera.forward[2], rv->camera.up[2],
+					(float)rv->palette_count };
+				for (q = 0; q < 8u; q++) memcpy(&w[q], &f[q], 4);
+				hcu_telemetry_event(141u, w[0], w[1]);
+				hcu_telemetry_event(142u, w[2], w[3]);
+				hcu_telemetry_event(143u, w[4], w[5]);
+				hcu_telemetry_event(144u, w[6], ((uint32_t)rv->flags << 16) | rv->unit_object);
+				hcu_telemetry_event(145u, ((uint32_t)rv->palette_first << 16) | rv->palette_count,
+					((uint32_t)rv->view_ref_first << 16) | rv->view_ref_count);
+				hcu_telemetry_event(146u, ((uint32_t)rv->first_person_weapon_palette_first << 16) | rv->first_person_weapon_palette_count,
+					((uint32_t)rv->first_person_hands_palette_first << 16) | rv->first_person_hands_palette_count);
+				hcu_telemetry_event(147u, snapshot->palette_count, snapshot->view_ref_count);
+			}
+		}
+#endif
 		if (s_writing != BANK_NONE && snapshot == s_slots[s_writing])
 			s_writing = BANK_NONE;
 		return -1;

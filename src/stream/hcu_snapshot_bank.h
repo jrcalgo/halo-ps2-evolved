@@ -99,6 +99,8 @@ typedef struct hcu_snapshot_bank_stats {
 	uint32_t object_dedupe_hits;
 	uint32_t object_overflows;
 	uint32_t particle_lifetime_rejects;
+	uint32_t camera_repairs;     /* a view's FOV/near/far replaced by a default at commit */
+	uint32_t views_dropped;      /* a view with an unusable camera switched off so the other views still publish */
 } hcu_snapshot_bank_stats;
 
 void hcu_snapshot_bank_get_stats(hcu_snapshot_bank_stats *out);

@@ -411,11 +411,40 @@ static void test_bounds(void)
 	set_identity(&s->palette[1]);
 	assert(hcu_snapshot_bank_commit(s) == -1);
 
-	/* Non-finite camera with an active view. */
+	/* A lone active view whose camera cannot be drawn still rejects the frame. */
 	s = hcu_snapshot_bank_begin_write();
 	add_active_view(s, 0u, 0u, 0u);
-	s->views[0].camera.z_near = NAN;
+	s->views[0].camera.position[0] = NAN;
 	assert(hcu_snapshot_bank_commit(s) == -1);
+
+	/* Range values get defaults instead of rejecting the frame: a dead split-screen player's camera came with a
+	 * zero FOV, and the rejection froze both views until the respawn. */
+	{
+		hcu_snapshot_bank_stats before, after;
+		hcu_snapshot_bank_get_stats(&before);
+		s = hcu_snapshot_bank_begin_write();
+		add_active_view(s, 0u, 0u, 0u);
+		add_active_view(s, 1u, 0u, 0u);
+		s->views[0].camera.vertical_field_of_view = 0.0f;
+		s->views[1].camera.z_near = NAN;
+		assert(hcu_snapshot_bank_commit(s) == 0);
+		assert(hcu_snapshot_bank_latest()->views[0].camera.vertical_field_of_view > 0.0f);
+		assert(hcu_snapshot_bank_latest()->views[1].camera.z_near > 0.0f);
+		hcu_snapshot_bank_get_stats(&after);
+		assert(after.camera_repairs == before.camera_repairs + 2u);
+
+		/* A view with no usable position is switched off; the other player's view still publishes. */
+		s = hcu_snapshot_bank_begin_write();
+		add_active_view(s, 0u, 0u, 0u);
+		add_active_view(s, 1u, 0u, 0u);
+		s->views[0].camera.forward[1] = INFINITY;
+		assert(hcu_snapshot_bank_commit(s) == 0);
+		assert(!(hcu_snapshot_bank_latest()->views[0].flags & HALO_PS2_FRAME_VIEW_ACTIVE));
+		assert(hcu_snapshot_bank_latest()->views[1].flags & HALO_PS2_FRAME_VIEW_ACTIVE);
+		hcu_snapshot_bank_get_stats(&after);
+		assert(after.views_dropped == before.views_dropped + 1u);
+		printf("dead view camera: ok\n");
+	}
 
 	/* Zero-scale object transform. */
 	s = hcu_snapshot_bank_begin_write();
