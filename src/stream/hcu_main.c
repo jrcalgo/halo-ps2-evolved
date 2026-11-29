@@ -3468,6 +3468,9 @@ static uint32_t s_gov_present_cycles;   /* cycles the last video_present slept (
 uint32_t hcu_telemetry_ce_flags(void);
 unsigned hcu_input_bridge_telemetry_latch(void);
 static uint32_t s_telemetry_snapshot[6], s_telemetry_vitals, s_telemetry_views;
+static uint32_t s_telemetry_camera[4];   /* view 0: yaw, pitch (millidegrees, signed), x, y (cm, signed) */
+float atan2f(float, float);
+float asinf(float);
 static uint32_t s_telemetry_service_cycles;
 
 /* The frame's online link deltas (LINK record), sent only while an online match runs. */
@@ -3514,6 +3517,7 @@ static void hcu_telemetry_note_snapshot(const halo_ps2_frame_snapshot *snapshot)
 	memset(s_telemetry_snapshot, 0, sizeof s_telemetry_snapshot);
 	s_telemetry_vitals = 0;
 	s_telemetry_views = 0;
+	memset(s_telemetry_camera, 0, sizeof s_telemetry_camera);
 	if (!snapshot) return;
 	s_telemetry_snapshot[0] = snapshot->object_count;
 	s_telemetry_snapshot[1] = snapshot->effect_count;
@@ -3530,7 +3534,157 @@ static void hcu_telemetry_note_snapshot(const halo_ps2_frame_snapshot *snapshot)
 			bytes[i] = v <= 0.0f ? 0u : v >= 255.0f ? 255u : (uint32_t)v;
 		}
 		s_telemetry_vitals = bytes[0] | bytes[1] << 8 | bytes[2] << 16 | bytes[3] << 24;
+		{
+			const float *f = snapshot->views[0].camera.forward, *at = snapshot->views[0].camera.position;
+			float pitch = f[2] < -1.0f ? -1.0f : f[2] > 1.0f ? 1.0f : f[2];
+			s_telemetry_camera[0] = (uint32_t)(int32_t)(atan2f(f[1], f[0]) * 57295.78f);
+			s_telemetry_camera[1] = (uint32_t)(int32_t)(asinf(pitch) * 57295.78f);
+			s_telemetry_camera[2] = (uint32_t)(int32_t)(at[0] * 100.0f);
+			s_telemetry_camera[3] = (uint32_t)(int32_t)(at[1] * 100.0f);
+		}
 	}
+}
+
+/* Every frame: how many HUD requests were drawn and deferred, why, and which HUD textures missed the GS texture
+ * cache or the RAM chunk cache (src/stream/hcu_bitmap_dispatch.c). */
+static void hcu_telemetry_hud_details(void)
+{
+	static hcu_bitmap_hud_stats before;
+	hcu_bitmap_hud_stats now;
+	uint32_t record[HCU_TW_HUD_FIELDS];
+	unsigned i;
+	hcu_bitmap_dispatch_hud_stats(&now);
+	_Static_assert(HCU_HUD_DEFER_REASONS == HCU_TW_HUD_LAST_DEFERRED_KEY - HCU_TW_HUD_REASON_FIRST, "HUD reasons");
+	record[HCU_TW_HUD_FRAME] = (uint32_t)s_c3r.frames;
+	record[HCU_TW_HUD_DRAWN] = now.drawn - before.drawn;
+	record[HCU_TW_HUD_DEFERRED] = now.deferred - before.deferred;
+	for (i = 0; i < HCU_HUD_DEFER_REASONS; ++i)
+		record[HCU_TW_HUD_REASON_FIRST + i] = now.by_reason[i] - before.by_reason[i];
+	record[HCU_TW_HUD_LAST_DEFERRED_KEY] = now.last_deferred_key;
+	record[HCU_TW_HUD_GS_MISS_CHUNK] = now.gs_miss_chunk;
+	record[HCU_TW_HUD_DISC_MISS_CHUNK] = now.disc_miss_chunk;
+	record[HCU_TW_HUD_DISC_MISS_BYTES] = now.disc_miss_bytes;
+	before = now;
+	hcu_telemetry_record(HCU_TW_HUD, record, HCU_TW_HUD_FIELDS);
+}
+
+/* Every frame: this frame's EE cycles in each part of the object pass (hcu_render_objects_pass_stats). */
+static void hcu_telemetry_objpass_details(void)
+{
+#if defined(HCU_C3_OBJECTS)
+	static hcu_render_objects_pass_stats before;
+	hcu_render_objects_pass_stats now;
+	uint32_t record[HCU_TW_OBJPASS_FIELDS];
+	hcu_render_objects_pass_totals(&now);
+	record[HCU_TW_OBJPASS_FRAME] = (uint32_t)s_c3r.frames;
+	record[HCU_TW_OBJPASS_WARM] = now.warm_cycles - before.warm_cycles;
+	record[HCU_TW_OBJPASS_WORLD] = now.world_cycles - before.world_cycles;
+	record[HCU_TW_OBJPASS_WORLD_DRAW] = now.world_draw_cycles - before.world_draw_cycles;
+	record[HCU_TW_OBJPASS_CAMO_DRAW] = now.camo_draw_cycles - before.camo_draw_cycles;
+	record[HCU_TW_OBJPASS_CAMO_COPY] = now.camo_copy_cycles - before.camo_copy_cycles;
+	record[HCU_TW_OBJPASS_FLASHLIGHT] = now.flashlight_cycles - before.flashlight_cycles;
+	record[HCU_TW_OBJPASS_FX_WORLD] = now.fx_world_cycles - before.fx_world_cycles;
+	record[HCU_TW_OBJPASS_DECAL] = now.decal_cycles - before.decal_cycles;
+	record[HCU_TW_OBJPASS_FP] = now.fp_cycles - before.fp_cycles;
+	record[HCU_TW_OBJPASS_FP_DRAW] = now.fp_draw_cycles - before.fp_draw_cycles;
+	record[HCU_TW_OBJPASS_EE_CLIP] = now.ee_clip_cycles - before.ee_clip_cycles;
+	record[HCU_TW_OBJPASS_FX_FP] = now.fx_fp_cycles - before.fx_fp_cycles;
+	record[HCU_TW_OBJPASS_WORLD_TRIS] = now.world_tris - before.world_tris;
+	record[HCU_TW_OBJPASS_FP_TRIS] = now.fp_tris - before.fp_tris;
+	record[HCU_TW_OBJPASS_EE_CLIP_TRIS] = now.ee_clip_tris - before.ee_clip_tris;
+	record[HCU_TW_OBJPASS_CAMO_TRIS] = now.camo_tris;
+	before = now;
+	hcu_telemetry_record(HCU_TW_OBJPASS, record, HCU_TW_OBJPASS_FIELDS);
+#endif
+}
+
+/* A running total's increase since the last frame; a total that went down was reset (a map change), so all of it
+ * is new. */
+static uint32_t hcu_telemetry_rise(uint32_t now, uint32_t *before)
+{
+	const uint32_t rise = now >= *before ? now - *before : now;
+	*before = now;
+	return rise;
+}
+
+/* Every frame: how full each cache and pool is, and what it missed, evicted or refused this frame. */
+static void hcu_telemetry_memory_pressure(void)
+{
+	static uint32_t tex_misses, tex_evictions, tex_deferred, tex_failed, chain_failures, geom_high;
+	static uint32_t hudc_stores, fx_stores, snap_rejects, snap_overflows, spu_page_ins, spu_evictions, spu_page_fails;
+	uint32_t record[HCU_TW_MEMPRESS_FIELDS];
+	memset(record, 0, sizeof record);
+	record[HCU_TW_MEMPRESS_FRAME] = (uint32_t)s_c3r.frames;
+	{
+		const render_stats_t *rs = bsp_render_stats();
+		bsp_render_owner_counters tex, geom, upload;
+		bsp_render_frame_counters fc;
+		if (bsp_render_texcache_counters(&tex) == 0) {
+			record[HCU_TW_MEMPRESS_TEX_USED] = tex.used;
+			record[HCU_TW_MEMPRESS_TEX_CAP] = tex.capacity;
+		}
+		if (rs) {
+			record[HCU_TW_MEMPRESS_TEX_MISSES] = hcu_telemetry_rise(rs->tex_misses, &tex_misses);
+			record[HCU_TW_MEMPRESS_TEX_EVICTIONS] = hcu_telemetry_rise(rs->tex_evictions, &tex_evictions);
+			record[HCU_TW_MEMPRESS_TEX_DEFERRED] = hcu_telemetry_rise(rs->tex_deferred, &tex_deferred);
+			record[HCU_TW_MEMPRESS_TEX_FAILED] = hcu_telemetry_rise(rs->tex_failed, &tex_failed);
+			record[HCU_TW_MEMPRESS_TEX_UPLOAD_BYTES] = rs->upload_bytes;
+		}
+		bsp_render_frame_counters_get(&fc);
+		record[HCU_TW_MEMPRESS_GEOM_USED] = fc.chain_bytes_last - fc.upload_bytes_last;
+		record[HCU_TW_MEMPRESS_UPLOAD_USED] = fc.upload_bytes_last;
+		if (record[HCU_TW_MEMPRESS_GEOM_USED] > geom_high) geom_high = record[HCU_TW_MEMPRESS_GEOM_USED];
+		record[HCU_TW_MEMPRESS_GEOM_HIGH] = geom_high;
+		if (bsp_render_dma_counters(&geom, &upload) == 0) {
+			record[HCU_TW_MEMPRESS_GEOM_CAP] = geom.capacity / 2u;   /* the counters cover both chains of each pair */
+			record[HCU_TW_MEMPRESS_UPLOAD_CAP] = upload.capacity / 2u;
+			record[HCU_TW_MEMPRESS_CHAIN_FAILURES] = hcu_telemetry_rise(geom.failures + upload.failures, &chain_failures);
+		}
+	}
+#if defined(HCU_C3_OBJECTS)
+	{
+		static hcu_render_objects_residency before;
+		hcu_render_objects_residency now;
+		uint32_t head = 0, cap = 0, stores = 0;
+		hcu_render_objects_residency_stats(&now);
+		record[HCU_TW_MEMPRESS_POOL_USED] = now.pool_used;
+		record[HCU_TW_MEMPRESS_POOL_CAP] = now.pool_bytes;
+		record[HCU_TW_MEMPRESS_POOL_LOADS] = now.loads - before.loads;
+		record[HCU_TW_MEMPRESS_POOL_EVICTIONS] = now.evictions - before.evictions;
+		record[HCU_TW_MEMPRESS_POOL_MISSES] = now.misses - before.misses;
+		record[HCU_TW_MEMPRESS_POOL_REFUSALS] = (now.pool_refusals + now.entry_refusals + now.fence_blocked +
+			now.evict_refused_pinned) - (before.pool_refusals + before.entry_refusals + before.fence_blocked +
+			before.evict_refused_pinned);
+		record[HCU_TW_MEMPRESS_POOL_KEYS_REFUSED] = now.keys_refused - before.keys_refused;
+		before = now;
+		hcu_render_objects_fx_source_pool_stats(&head, &cap, &stores);
+		record[HCU_TW_MEMPRESS_FXSRC_HEAD] = head;
+		record[HCU_TW_MEMPRESS_FXSRC_CAP] = cap;
+		record[HCU_TW_MEMPRESS_FXSRC_STORES] = hcu_telemetry_rise(stores, &fx_stores);
+	}
+#endif
+	{
+		uint32_t used = 0, cap = 0, stores = 0;
+		hcu_bitmap_dispatch_chunk_cache_stats(&used, &cap, &stores);
+		record[HCU_TW_MEMPRESS_HUDC_USED] = used;
+		record[HCU_TW_MEMPRESS_HUDC_CAP] = cap;
+		record[HCU_TW_MEMPRESS_HUDC_STORES] = hcu_telemetry_rise(stores, &hudc_stores);
+	}
+	{
+		hcu_snapshot_bank_stats sb;
+		hcu_snapshot_bank_get_stats(&sb);
+		record[HCU_TW_MEMPRESS_SNAP_REJECTS] = hcu_telemetry_rise(sb.commit_rejects + sb.write_refusals, &snap_rejects);
+		record[HCU_TW_MEMPRESS_SNAP_OVERFLOWS] =
+			hcu_telemetry_rise(sb.object_overflows + sb.particle_lifetime_rejects, &snap_overflows);
+	}
+	if (hcu_spu_ready()) {
+		hcu_spu_stats spu;
+		hcu_spu_get_stats(&spu);
+		record[HCU_TW_MEMPRESS_SPU_PAGE_INS] = hcu_telemetry_rise(spu.page_ins, &spu_page_ins);
+		record[HCU_TW_MEMPRESS_SPU_EVICTIONS] = hcu_telemetry_rise(spu.evictions, &spu_evictions);
+		record[HCU_TW_MEMPRESS_SPU_PAGE_FAILS] = hcu_telemetry_rise(spu.page_fails, &spu_page_fails);
+	}
+	hcu_telemetry_record(HCU_TW_MEMPRESS, record, HCU_TW_MEMPRESS_FIELDS);
 }
 
 #include <malloc.h>
@@ -3598,6 +3752,8 @@ static void hcu_telemetry_frame_details(void)
 		counters[HCU_TW_COUNTER_EFFECTS_SELECTED] = now.effects_selected - before.effects_selected;
 		counters[HCU_TW_COUNTER_MODEL_MISSES] = now.model_misses - before.model_misses;
 		counters[HCU_TW_COUNTER_TEXTURE_MISSES] = now.texture_misses - before.texture_misses;
+		counters[HCU_TW_COUNTER_FAR_STANDINS] = now.far_standins - before.far_standins;
+		counters[HCU_TW_COUNTER_WORLD_LOD_LEVEL] = hcu_render_objects_frame_governor_level();
 		before = now;
 	}
 #endif
@@ -3630,7 +3786,14 @@ static void hcu_telemetry_frame_details(void)
 	}
 	context[HCU_TW_CONTEXT_VITALS] = s_telemetry_vitals;
 	context[HCU_TW_CONTEXT_MAP] = map_hash;
+	context[HCU_TW_CONTEXT_YAW_MDEG] = s_telemetry_camera[0];
+	context[HCU_TW_CONTEXT_PITCH_MDEG] = s_telemetry_camera[1];
+	context[HCU_TW_CONTEXT_X_CM] = s_telemetry_camera[2];
+	context[HCU_TW_CONTEXT_Y_CM] = s_telemetry_camera[3];
 	hcu_telemetry_context(context, HCU_TW_CONTEXT_FIELDS);
+	hcu_telemetry_hud_details();
+	hcu_telemetry_objpass_details();
+	hcu_telemetry_memory_pressure();
 	hcu_telemetry_link_details();
 	hcu_telemetry_sim_details();
 	hcu_telemetry_memory_details();
