@@ -1,4 +1,5 @@
 #include "stream/hcu_map_service.h"
+#include "stream/hcu_boot_diag.h"
 
 #include "cache/physical_memory_map.h"
 #include "halo_ps2_cache.h"
@@ -1625,18 +1626,35 @@ static int runtime_registration_valid(hcu_map_service *service,
 		 runtime->maximum_tag_image_bytes != physical_memory_get_tag_cache_size()))
 		return 0;
 #endif
-	return runtime->package_read_at && runtime->compatibility &&
-		runtime->package_size && runtime->profile_id &&
-		runtime->metadata_bytes && runtime->metadata_size &&
-		runtime->source_read && runtime->maximum_tag_image_bytes &&
-		runtime_residency_valid(runtime) && runtime_spans_valid(runtime) &&
-		preflight_package_reader_with_scratch(service, runtime->package_read_at,
-			runtime->package_context, runtime->package_size, runtime->profile_id,
-			candidate) == HCU_ASSET_PROFILE_OK &&
-		verify_profile_package_hash(runtime->package_read_at,
-			runtime->package_context, runtime->package_size,
-			runtime->package_sha256) &&
-		runtime->compatibility(runtime->compatibility_context, entry, candidate);
+	if (!runtime->package_read_at || !runtime->compatibility ||
+		!runtime->package_size || !runtime->profile_id ||
+		!runtime->metadata_bytes || !runtime->metadata_size ||
+		!runtime->source_read || !runtime->maximum_tag_image_bytes ||
+		!runtime_residency_valid(runtime) || !runtime_spans_valid(runtime)) {
+		hcu_boot_diag_note("rt spans", runtime->package_size,
+			runtime->metadata_size, runtime->maximum_tag_image_bytes);
+		return 0;
+	}
+	{
+		int result = preflight_package_reader_with_scratch(service,
+			runtime->package_read_at, runtime->package_context,
+			runtime->package_size, runtime->profile_id, candidate);
+		if (result != HCU_ASSET_PROFILE_OK) {
+			hcu_boot_diag_note("rt package", (unsigned)result,
+				runtime->package_size, runtime->profile_id);
+			return 0;
+		}
+	}
+	if (!verify_profile_package_hash(runtime->package_read_at,
+		runtime->package_context, runtime->package_size, runtime->package_sha256)) {
+		hcu_boot_diag_note("rt digest", runtime->package_size, runtime->profile_id, 0);
+		return 0;
+	}
+	if (!runtime->compatibility(runtime->compatibility_context, entry, candidate)) {
+		hcu_boot_diag_note("rt compat", runtime->profile_id, candidate->profile_id, 0);
+		return 0;
+	}
+	return 1;
 }
 
 int hcu_map_service_register_runtime(hcu_map_service *service,

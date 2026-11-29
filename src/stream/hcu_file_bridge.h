@@ -5,6 +5,8 @@
  * machine's bounded PS2 file reader. Tokens are valid until close. */
 int hcu_file_bridge_open(const char *path, unsigned long *size_out);
 int hcu_file_bridge_close(int token);
+/* Settle pending reads and close every owned descriptor before an ELF handoff. */
+unsigned hcu_file_bridge_close_all(void);
 int hcu_file_bridge_read(int token, void *buffer, unsigned long count,
 	unsigned long *read_out);
 int hcu_file_bridge_size(int token, unsigned long *size_out);

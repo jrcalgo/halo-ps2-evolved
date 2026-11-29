@@ -19,6 +19,7 @@ static int s_active_descriptors;
 static int s_high_descriptors;
 static unsigned s_heap_alloc_calls;
 static int s_fail_read;
+static int s_open_error;
 static int s_bad_stat_mode;
 /* Model the target SDK errno object without binding host libc TLS errno. */
 int hcu_test_errno;
@@ -56,6 +57,7 @@ int fileXioOpen(const char *path, int flags, ...)
 {
 	int i;
 	assert(flags == FIO_O_RDONLY);
+	if (s_open_error) return s_open_error;
 	if (strstr(path, "MISSING.MAP")) return -1;
 	assert(strlen(path) < sizeof(s_last_path));
 	strcpy(s_last_path, path);
@@ -219,5 +221,18 @@ int main(void)
 	assert(strcmp(failed_stage, "open") == 0);
 	s_bad_stat_mode = 0;
 	assert(s_heap_alloc_calls == heap_alloc_baseline);
+	/* Handoff releases all owned descriptors and makes cleanup idempotent. */
+	for (i = 0; i < HANDLE_COUNT; ++i)
+		assert(hcu_file_bridge_open("maps/ui.map", &size) >= 0);
+	assert(hcu_file_bridge_close_all() == HANDLE_COUNT);
+	assert(s_active_descriptors == 0);
+	assert(hcu_file_bridge_close_all() == 0);
+	assert(hcu_file_bridge_open("maps/ui.map", &size) == 0);
+	assert(hcu_file_bridge_close_all() == 1);
+	assert(s_active_descriptors == 0);
+	s_open_error = -24;
+	assert(hcu_file_bridge_open("maps/ui.map", &size) == -24);
+	assert(s_active_descriptors == 0);
+	s_open_error = 0;
 	return 0;
 }

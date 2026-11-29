@@ -65,7 +65,7 @@ static struct hcu_file_slot *get_slot(int token)
 int hcu_file_bridge_open(const char *path, unsigned long *size_out)
 {
 	const char *relative = relative_path(path);
-	int index;
+	int index, result;
 	if (size_out) *size_out = 0;
 	if (!relative || !relative[0]) return -1;
 	for (index = 0; index < HCU_FILE_SLOT_COUNT; ++index)
@@ -73,9 +73,10 @@ int hcu_file_bridge_open(const char *path, unsigned long *size_out)
 	if (index == HCU_FILE_SLOT_COUNT) return -1;
 	s_slots[index].reader.descriptor = -1;
 	s_slots[index].reader.size = 0;
-	if (file_reader_open(&s_slots[index].reader, relative) != 0) {
-		printf("HALO_PS2_LOCAL bridge-open-miss %s\n", relative);
-		return -1;
+	result = file_reader_open(&s_slots[index].reader, relative);
+	if (result != 0) {
+		printf("HALO_PS2_LOCAL bridge-open-miss %s rc=%d\n", relative, result);
+		return result;
 	}
 	s_slots[index].position = 0;
 	s_slots[index].active = 1;
@@ -91,6 +92,20 @@ int hcu_file_bridge_close(int token)
 	memset(slot, 0, sizeof(*slot));
 	slot->reader.descriptor = -1;
 	return 1;
+}
+
+unsigned hcu_file_bridge_close_all(void)
+{
+	unsigned count = 0;
+	int i;
+	for (i = 0; i < HCU_FILE_SLOT_COUNT; ++i)
+		if (s_slots[i].active) {
+			/* file_reader_close waits for the global FileXio read-ahead
+			 * completion before releasing its DMA buffer or descriptor. */
+			(void)hcu_file_bridge_close(i);
+			++count;
+		}
+	return count;
 }
 
 int hcu_file_bridge_read(int token, void *buffer, unsigned long count,
