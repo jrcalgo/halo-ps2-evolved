@@ -26,6 +26,12 @@ from hcu_profile_presentation import build_presentation
 import ctag  # noqa: E402
 from halo2ps2 import texconv  # noqa: E402
 
+PAUSE_SCOREBOARD_UI=(('ustr','ui\\multiplayer_game_text'),('font','ui\\small_ui'),('font','ui\\large_ui'),
+    *(('bitm','ui\\shell\\bitmaps\\'+n) for n in ('semi_transparent_grey','pausebox2_left','pausebox2_center',
+                                                     'pausebox2_right','menu_bkds','b_butn_sm','a_butn_sm')))
+# Maps whose scenario names teleporter entrances but places no portal scenery there; the engine places the portal
+# (game.c game_place_unplaced_teleporter_portals), so the tag must ship.
+UNPLACED_PORTAL_MAPS=('bloodgulch',)
 MP_MAPS=('beavercreek','bloodgulch','boardingaction','carousel','chillout','damnation',
          'hangemhigh','longest','prisoner','putput','ratrace','sidewinder','wizard')
 DEFAULT_MAPS=ROOT/'build/retail-maps/decompressed'
@@ -145,6 +151,16 @@ def build_specs(roster:dict, weapon_report:dict, maps_dir:Path=DEFAULT_MAPS, cac
                 if len(rows)!=1: raise ValueError(f"{map_name}: expected one {group} global, found {len(rows)}")
                 roots.append({'source':map_name,'group':group,'path':rows[0].path,'role':f'{group}_global'})
             roots.extend(spartan); roots.extend(profile_actors); roots.extend(special)
+            # The retail pause screen (tools/hcu_pause_menu.py) and the scoreboard's strings and fonts.
+            for group,path in PAUSE_SCOREBOARD_UI:
+                rows=[e for e in md.index.entries if e.group==group and e.path.casefold()==path.casefold()]
+                if len(rows)!=1: raise ValueError(f"{map_name}: missing pause/scoreboard UI tag {group}:{path}")
+                roots.append({'source':map_name,'group':group,'path':rows[0].path,'role':'pause_scoreboard_ui'})
+            if map_name in UNPLACED_PORTAL_MAPS:
+                rows=[e for e in md.index.entries if e.group=='scen' and e.path.casefold()=='scenery\\teleporter_shield\\teleporter']
+                if len(rows)!=1: raise ValueError(f"{map_name}: missing teleporter portal scenery")
+                if not any(r['group']=='scen' and r['path'].casefold()==rows[0].path.casefold() for r in roots):
+                    roots.append({'source':map_name,'group':'scen','path':rows[0].path,'role':'teleporter_portal'})
             for actor in profile_actors:
                 parent=actor.get('parent_vehicle')
                 if parent:
@@ -392,7 +408,9 @@ def build_one(spec, maps_dir:Path, manifest:dict, producers:dict, *, report_fail
         # Opt-in lower-detail object packing (C3); recorded so the package's provenance names it.
         profile_manifest['object_profile']={'name':object_profile.name,'max_tex':object_profile.max_tex,
             'max_levels':object_profile.max_levels,
-            'classes':{c:{'slots':list(l.slots),'cluster_fraction':l.cluster_fraction} for c,l in object_profile.classes}}
+            'passthrough':object_profile.passthrough,'fp_weapons_only':object_profile.fp_weapons_only,
+            'classes':{c:{'slots':list(l.slots),'cluster_fraction':l.cluster_fraction,'far_from':l.far_from,
+                          'far_cluster_fraction':l.far_cluster_fraction} for c,l in object_profile.classes}}
     profile_manifest['memory'].update({
         'package_file_bytes':len(package),
         'independently_addressable_media_bytes':media['memory']['independently_addressable_converted_bytes'],
@@ -425,6 +443,9 @@ def main(argv=None):
         help='opt-in C3 lower-detail object packing (modelconv.C3_OBJECT_PROFILE): one clustered LOD, 64 px textures')
     ap.add_argument('--c3-object-profile-v3',action='store_true',
         help='opt-in C3 v3 object packing (modelconv.C3_OBJECT_PROFILE_V3): v2 plus a clustered far first-person level')
+    ap.add_argument('--c3-fp-far',action='store_true',
+        help='opt-in: first-person weapon models get a clustered lower-detail geometry for engine LODs 1..4 '
+             '(modelconv.C3_OBJECT_PROFILE_FP_FAR); every other model and all textures stay as without a profile')
     ap.add_argument('--no-object-proxy',action='store_true',
         help='do not pack the low-detail stand-in models (modelconv.C3_OBJECT_PROXY_PROFILE) next to the full ones')
     ap.add_argument('--consumer-exclusions',type=Path,default=None,
@@ -519,8 +540,11 @@ def main(argv=None):
     args.output.mkdir(parents=True,exist_ok=True)
     failed=False
     object_profile=None
-    if args.c3_object_profile and args.c3_object_profile_v3:
-        raise ValueError('choose one of --c3-object-profile and --c3-object-profile-v3')
+    if sum(bool(x) for x in (args.c3_object_profile, args.c3_object_profile_v3, args.c3_fp_far)) > 1:
+        raise ValueError('choose one of --c3-object-profile, --c3-object-profile-v3 and --c3-fp-far')
+    if args.c3_fp_far:
+        from halo2ps2 import modelconv as _modelconv  # noqa: E402
+        object_profile=_modelconv.C3_OBJECT_PROFILE_FP_FAR
     if args.c3_object_profile:
         from halo2ps2 import modelconv as _modelconv  # noqa: E402
         object_profile=_modelconv.C3_OBJECT_PROFILE

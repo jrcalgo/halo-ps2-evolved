@@ -130,7 +130,7 @@ def build_media(sources: dict, tags: list, *, conversion_cache=None, input_hashe
                 bindings.append({"owner": owner, "kind": kind, "chunk_key": key,
                                  **({"variant": variant} if variant else {})})
         add_chunks(data_by_kind)
-        if object_proxy and group == "mode" and object_profile is None and \
+        if object_proxy and group == "mode" and (object_profile is None or object_profile.passthrough) and \
                 modelconv.object_class(item["path"]) in modelconv.PROXY_CLASSES:
             # Low-detail stand-in beside the full model (see modelconv.C3_OBJECT_PROXY_PROFILE). Kept only when the
             # full model is big enough to be evicted and the stand-in is clearly smaller.
