@@ -2,6 +2,7 @@
  * Host builds do not compile this file; the adapter itself is host-testable. */
 #include <string.h>
 #include "render/bsp_render.h"
+#include "render/gs.h"
 #include "stream/hcu_bitmap_renderer.h"
 #include "stream/hcu_render_snapshot.h"
 
@@ -57,8 +58,18 @@ static int32_t attach_screen_effect(void *user, u32 frame, const video_t *video,
 	int32_t backend_status;
 	uint32_t view;
 	(void)frame;
-	if (!r || !r->owner || !r->owner->queue || !r->dispatch || !r->screen_effect_backend ||
-		!video || !geometry || !upload || !cache)
+	if (!r || !r->dispatch || !video) return -1;
+	/* The screen flash and the radar compositor draw with these whether or not a native screen-effect backend is
+	 * installed: without one, this hook only sets them (it used to be installed only with a backend, so both stayed 0
+	 * and every radar group was refused as unsupported). */
+	r->dispatch->flash_frame_base = (video->back == 0 || video->back == 1) ?
+		((uint64_t)(video->fb[video->back].address / 2048u) |
+		(uint64_t)(video->fb[video->back].width / 64u) << 16 |
+		(uint64_t)video->fb[video->back].psm << 24) : 0u;
+	r->dispatch->radar_zbuf_base = (uint64_t)(video->z.address / 2048u) |
+		(uint64_t)GS_PSMZ24 << 24 | (uint64_t)1u << 32;
+	if (!r->screen_effect_backend) { r->dispatch->screen_effect_backend_active = 0; return 0; }
+	if (!r->owner || !r->owner->queue || !geometry || !upload || !cache)
 		return -1;
 	if (!r->cache) {
 		if (r->dispatch->cache || !cache->max_keys || cache->max_keys > r->cache_reader_count)
@@ -69,11 +80,6 @@ static int32_t attach_screen_effect(void *user, u32 frame, const video_t *video,
 		return -1;
 	}
 	r->dispatch->geometry_chain = geometry;
-	/* the screen flash switches FBMSK per channel and puts this value back */
-	r->dispatch->flash_frame_base = (video->back == 0 || video->back == 1) ?
-		((uint64_t)(video->fb[video->back].address / 2048u) |
-		(uint64_t)(video->fb[video->back].width / 64u) << 16 |
-		(uint64_t)video->fb[video->back].psm << 24) : 0u;
 	r->dispatch->upload_chain = upload;
 	memset(&reader, 0, sizeof(reader));
 	if (halo_ps2_bitmap_requests_acquire(r->owner->queue, r->owner->generation, &reader) !=
@@ -114,7 +120,7 @@ int32_t hcu_bitmap_renderer_attach_frame(hcu_bitmap_renderer *r, hcu_bitmap_fram
 		return HCU_BITMAP_FRAME_E_ARGUMENT;
 	memset(&hooks, 0, sizeof hooks);
 	hooks.begin = attach_begin;
-	if (r->screen_effect_backend) hooks.screen_effect = attach_screen_effect;
+	hooks.screen_effect = attach_screen_effect;   /* always: it sets the flash and radar framebuffer state */
 	hooks.emit = attach_emit;
 	hooks.submit = attach_submit;
 	hooks.user = r;

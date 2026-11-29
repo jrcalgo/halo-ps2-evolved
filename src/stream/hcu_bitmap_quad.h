@@ -11,7 +11,10 @@ typedef enum {
 	HCU_BITMAP_BLEND_ADD = 2, /* source RGB weighted by source alpha */
 	HCU_BITMAP_BLEND_PREMULTIPLIED = 3, /* Cs + Cd * (1 - As), two GS draws */
 	HCU_BITMAP_BLEND_RAW_ADD = 4, /* Cs + Cd */
-	HCU_BITMAP_BLEND_SUBTRACT = 5 /* Cd - Cs */
+	HCU_BITMAP_BLEND_SUBTRACT = 5, /* Cd - Cs */
+	/* Retail sweep mask: source RGB is discarded, dest is multiplied by source alpha. */
+	HCU_BITMAP_BLEND_DEST_SRC_ALPHA = 6, /* Cd * As */
+	HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA = 7 /* Cs + Cd * As, retail radar sweep */
 } hcu_bitmap_blend_t;
 
 typedef struct {
@@ -126,6 +129,13 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_glyph(chain_t *chain,
 hcu_bitmap_quad_status hcu_bitmap_quad_emit_marker(chain_t *chain,
 	uint16_t screen_w, uint16_t screen_h, const hcu_bitmap_rect *rect,
 	const hcu_bitmap_vertex_t vertices[4], int subtract);
+
+/* Textured quad clipped to a circle. vertices[] are already in screen pixels
+ * (TL, TR, BR, BL). The circle is in the same space. A quad that already sits
+ * inside the circle is drawn as-is. */
+hcu_bitmap_quad_status hcu_bitmap_quad_emit_circle_clip(chain_t *chain,
+	const tex_info *image, const hcu_bitmap_quad_state_t *state,
+	const hcu_bitmap_vertex_t vertices[4], float cx, float cy, float radius);
 
 /* Defined for the flash emitter and the screen-effect backend. Other includes
  * of this header leave the helper out so they do not pull the compositor. */

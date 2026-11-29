@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "stream/hcu_bitmap_dispatch.h"
 #include "stream/hcu_bitmap_defer_probe.h"
+#include "stream/hcu_bitmap_radar.h"
 #include "render/gs.h"
 #include "render/hud_effect.h"
 #include "world/tex.h"
@@ -42,7 +43,32 @@ uint32_t g_hcu_bitmap_prefetch_off = 1u;
 #define HUDC_ENTRIES 640u
 static uint8_t *s_hudc_mem;
 static uint32_t s_hudc_cap, s_hudc_used, s_hudc_count, s_hudc_gen, s_hudc_hits, s_hudc_stores;
-static struct { uint32_t id, size, off, sha4, hits; } s_hudc[HUDC_ENTRIES];
+static struct { uint32_t id, size, off, sha4, hits; uint8_t lazy; } s_hudc[HUDC_ENTRIES];
+/* The prewarmed set leaves this much of the region to chunks first read later. A chunk costs one disc seek (about 40 ms)
+ * whatever its size, so a 66 KB sheet read late must not push out the dozens of small chunks the other weapons will need:
+ * lazy stores take free space (this reserve) or displace older lazy entries, never a prewarmed one. */
+#define HUDC_LAZY_RESERVE 139264u
+static int s_hudc_prewarming;
+
+static hcu_bitmap_hud_stats s_hud_stats;
+void hcu_bitmap_dispatch_hud_stats(hcu_bitmap_hud_stats *out) { if (out) *out = s_hud_stats; }
+void hcu_bitmap_dispatch_chunk_cache_stats(uint32_t *used, uint32_t *capacity, uint32_t *stores)
+{
+	if (used) *used = s_hudc_used;
+	if (capacity) *capacity = s_hudc_cap;
+	if (stores) *stores = s_hudc_stores;
+}
+static uint32_t hud_request_key(const halo_ps2_bitmap_request *r)
+{
+	return ((uint32_t)r->bitmap_tag_index & 0xFFFFu) << 16 | r->bitmap_index;
+}
+static void hud_defer(hcu_bitmap_dispatch_context *ctx, uint32_t reason, const halo_ps2_bitmap_request *r)
+{
+	ctx->counters.deferred++;
+	s_hud_stats.deferred++;
+	if (reason < HCU_HUD_DEFER_REASONS) s_hud_stats.by_reason[reason]++;
+	s_hud_stats.last_deferred_key = r ? hud_request_key(r) : 0xFFFFFFFFu;
+}
 
 void hcu_bitmap_chunk_cache_bind(void *mem, uint32_t bytes)
 {
@@ -57,15 +83,15 @@ static int hudc_find(uint32_t id, uint32_t size, const uint8_t sha[32])
 		if (s_hudc[i].id == id && s_hudc[i].size == size && s_hudc[i].sha4 == k) return (int)i;
 	return -1;
 }
-/* Frees room for `need` bytes by dropping entries nothing has read since the prewarm, last stored first, and packs the
- * rest down. Returns 1 when `need` now fits. */
+/* Frees room for `need` bytes by dropping lazily stored entries, oldest first, and packs the rest down. Returns 1 when
+ * `need` now fits. */
 static int hudc_make_room(uint32_t need)
 {
 	uint32_t i, live = 0u, kept = 0u;
 	uint8_t drop[HUDC_ENTRIES];
 	for (i = 0; i < s_hudc_count; i++) { drop[i] = 0u; live += (s_hudc[i].size + 15u) & ~15u; }
-	for (i = s_hudc_count; i-- > 0 && s_hudc_cap - live < need + 16u;)
-		if (!s_hudc[i].hits) { drop[i] = 1u; live -= (s_hudc[i].size + 15u) & ~15u; }
+	for (i = 0; i < s_hudc_count && s_hudc_cap - live < need + 16u; i++)
+		if (s_hudc[i].lazy) { drop[i] = 1u; live -= (s_hudc[i].size + 15u) & ~15u; }
 	if (s_hudc_cap - live < need + 16u) return 0;
 	for (i = 0, s_hudc_used = 0u; i < s_hudc_count; i++) {
 		if (drop[i]) continue;
@@ -86,7 +112,7 @@ static void hudc_store(uint32_t id, uint32_t size, const uint8_t sha[32], const 
 	at = (s_hudc_used + 15u) & ~15u;
 	memcpy(s_hudc_mem + at, raw, size);
 	s_hudc[s_hudc_count].id = id; s_hudc[s_hudc_count].size = size; s_hudc[s_hudc_count].off = at;
-	s_hudc[s_hudc_count].sha4 = hudc_sha4(sha); s_hudc[s_hudc_count].hits = 0u;
+	s_hudc[s_hudc_count].sha4 = hudc_sha4(sha); s_hudc[s_hudc_count].hits = 0u; s_hudc[s_hudc_count].lazy = s_hudc_prewarming ? 0u : 1u;
 	s_hudc_count++; s_hudc_used = at + size; s_hudc_stores++;
 }
 
@@ -107,6 +133,7 @@ static void hudc_prewarm(const hcu_asset_profile_view *profile, const hcu_bitmap
 	int raw_ok;
 	if (!s_hudc_mem || s_hudc_gen == generation) return;
 	s_hudc_gen = generation; s_hudc_used = s_hudc_count = 0u; s_hudc_hits = s_hudc_stores = 0u;
+	s_hudc_prewarming = 1;
 	for (i = 0; i < binding_count && n < HUDC_PREWARM_MAX; i++) {
 		hcu_asset_chunk_view cv;
 		int seen = 0;
@@ -131,7 +158,7 @@ static void hudc_prewarm(const hcu_asset_profile_view *profile, const hcu_bitmap
 	}
 	for (i = 0; i < n && used < HUDC_ENTRIES; i++) {   /* what fits, in tier order */
 		uint32_t need = (order[i].size + 15u) & ~15u;
-		if (s_hudc_used + need > s_hudc_cap) continue;
+		if (s_hudc_used + need > (s_hudc_cap > HUDC_LAZY_RESERVE ? s_hudc_cap - HUDC_LAZY_RESERVE : 0u)) continue;
 		order[i].chosen = 1u; s_hudc_used += need; used++;
 	}
 	s_hudc_used = 0u;
@@ -184,6 +211,7 @@ static void hudc_prewarm(const hcu_asset_profile_view *profile, const hcu_bitmap
 			hudc_store(order[i].id, order[i].size, order[i].sha, staging);
 		i++;
 	}
+	s_hudc_prewarming = 0;
 	printf("HALO_PS2_LOCAL hud-chunk-cache prewarm bindings=%u candidates=%u too-big=%u chunks=%u bytes=%u cap=%u "
 		"raw-runs=%u raw-chunks=%u tier0=%u/%u tier1=%u/%u tier2=%u/%u\n",
 		(unsigned)binding_count, (unsigned)n, (unsigned)skipped, (unsigned)s_hudc_count, (unsigned)s_hudc_used,
@@ -607,13 +635,6 @@ static int compose_source_matches(const hcu_bitmap_compose_source *source,
 		memcmp(source->chunk_sha256, binding->expected_chunk_sha256, 32) == 0;
 }
 
-/* Load and pin only the verified indexed texels and CLUT. At 4 KiB per entry,
- * the four-entry source cache occupies 16 KiB and needs no heap or map I/O on a
- * cache hit. Each map change is checked against its package generation/hash. */
-static hcu_bitmap_dispatch_status compose_source_get(hcu_bitmap_dispatch_context *ctx,
-	const hcu_bitmap_binding *binding, uint32_t generation,
-	hcu_bitmap_compose_source **out)
-{
 /* A chunk whose bytes were read but whose image the HUD cannot draw stays rejected for the map generation: left alone, the
  * request is re-issued every frame and each one is a disc read (a scope mask the shape check refused cost 90 ms a frame). */
 static uint32_t s_hud_reject[16], s_hud_reject_count, s_hud_reject_gen;
@@ -644,6 +665,13 @@ static void hud_read_trace(const char *site, uint32_t chunk, uint32_t size)
 }
 #endif
 
+/* Load and pin only the verified indexed texels and CLUT. At 4 KiB per entry,
+ * the four-entry source cache occupies 16 KiB and needs no heap or map I/O on a
+ * cache hit. Each map change is checked against its package generation/hash. */
+static hcu_bitmap_dispatch_status compose_source_get(hcu_bitmap_dispatch_context *ctx,
+	const hcu_bitmap_binding *binding, uint32_t generation,
+	hcu_bitmap_compose_source **out)
+{
 	uint8_t *storage = (uint8_t *)ctx->source_storage;
 	hcu_bitmap_compose_source *source = NULL;
 	hcu_asset_chunk_view chunk;
@@ -676,6 +704,9 @@ static void hud_read_trace(const char *site, uint32_t chunk, uint32_t size)
 	ctx->counters.source_reads++;
 	ctx->counters.source_bytes += chunk.size;
 	ctx->counters.hash_checks++;
+#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
+	hud_read_trace("compose-source", binding->chunk_id, chunk.size);
+#endif
 	if (hcu_asset_profile_read_chunk_staged_profiled(ctx->profile,
 		HCU_ASSET_CHUNK_MEDIA, binding->chunk_id, ctx->staging_buffer,
 		ctx->slot_stride, &stats) != HCU_ASSET_PROFILE_OK) {
@@ -683,9 +714,6 @@ static void hud_read_trace(const char *site, uint32_t chunk, uint32_t size)
 		return HCU_BITMAP_DISPATCH_E_CHUNK;
 	}
 	ctx->counters.read_calls += stats.payload_read_calls;
-#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
-	hud_read_trace("compose-source", binding->chunk_id, chunk.size);
-#endif
 	ctx->counters.read_bytes += stats.payload_read_bytes;
 	ctx->counters.read_cycles += stats.read_cycles;
 	ctx->counters.hash_cycles += stats.hash_cycles;
@@ -1194,6 +1222,7 @@ static hcu_bitmap_dispatch_status dispatch_request_impl(
 	hcu_bitmap_vertex_t vertices[4], placed[4];
 	hcu_bitmap_blend_t blend;
 	int upload_source;
+	int mask_emitted = 0;
 	int resident_hit = 0;
 	int resident_mode = context && context->resident_descriptors && context->resident_capacity;
 	hcu_bitmap_resident_descriptor *descriptor = NULL, *empty_descriptor = NULL;
@@ -1300,14 +1329,15 @@ static hcu_bitmap_dispatch_status dispatch_request_impl(
 		/* No package/directory lookup, read, hash, parser or source pointer on
 		 * this path. A GPU lease is still acquired below for every draw. */
 	} else {
+		if (hud_rejected(binding->chunk_id, expected_generation)) return HCU_BITMAP_DISPATCH_E_FORMAT;
 		source_begin = BITMAP_CYCLES();
+		s_hud_stats.gs_miss_chunk = binding->chunk_id;
 		if (context) {
 			context->counters.misses++;
 			probe.source = profile; probe.counters = &context->counters;
 			observed_profile = *profile;
 			observed_profile.memory_image = NULL;
 			observed_profile.read_at = bitmap_counted_read;
-		if (hud_rejected(binding->chunk_id, expected_generation)) return HCU_BITMAP_DISPATCH_E_FORMAT;
 			observed_profile.reader_context = &probe;
 			read_profile = &observed_profile;
 		}
@@ -1351,6 +1381,9 @@ static hcu_bitmap_dispatch_status dispatch_request_impl(
 			context->counters.source_bytes += chunk_view.size;
 			context->counters.hash_checks++;
 		}
+#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
+		hud_read_trace(request->screen_effect_mask ? "dispatch-mask" : "dispatch", binding->chunk_id, chunk_view.size);
+#endif
 		if (resident_mode) {
 			hcu_asset_profile_staged_stats stats;
 			int result = hcu_asset_profile_read_chunk_staged_profiled(read_profile,
@@ -1358,15 +1391,13 @@ static hcu_bitmap_dispatch_status dispatch_request_impl(
 			context->counters.hash_cycles += stats.hash_cycles;
 			context->counters.source_cycles += BITMAP_CYCLES() - source_begin;
 			if (result != HCU_ASSET_PROFILE_OK) return HCU_BITMAP_DISPATCH_E_CHUNK;
-#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
-		hud_read_trace(request->screen_effect_mask ? "dispatch-mask" : "dispatch", binding->chunk_id, chunk_view.size);
-#endif
 		} else {
 			int result = hcu_asset_profile_read_chunk(read_profile, HCU_ASSET_CHUNK_MEDIA,
 				binding->chunk_id, raw, slot_stride);
 			if (context) context->counters.source_cycles += BITMAP_CYCLES() - source_begin;
 			if (result != HCU_ASSET_PROFILE_OK) return HCU_BITMAP_DISPATCH_E_CHUNK;
 		}
+		s_hud_stats.disc_miss_chunk = binding->chunk_id; s_hud_stats.disc_miss_bytes = chunk_view.size;
 		printf("HALO_PS2_LOCAL hud-chunk-miss id=%u size=%u cached=%u/%u\n", (unsigned)binding->chunk_id,
 			(unsigned)chunk_view.size, (unsigned)s_hudc_used, (unsigned)s_hudc_cap);
 		hudc_store(binding->chunk_id, chunk_view.size, chunk_view.sha256, raw);
@@ -1511,53 +1542,102 @@ have_raw:
 	state.screen_w = screen_w; state.screen_h = screen_h;
 	state.z = 0xFFFFFFu; state.blend = blend; state.texture_layers = 1;
 	state.point_sampled = request->point_sampled;
+	/* Internal copies of a delimited radar group draw into its RGB-only target.
+	 * 8/9/10 never appear in the console queue (sweep/mask/blip respectively). */
+	if (request->motion_marker == 8u) state.blend = HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA;
+	if (request->motion_marker == 9u) state.blend = HCU_BITMAP_BLEND_DEST_SRC_ALPHA;
 	for (i = 0; i < 4; i++) {
 		vertices[i].x = request->vertices[i].x; vertices[i].y = request->vertices[i].y;
 		vertices[i].u = request->vertices[i].u; vertices[i].v = request->vertices[i].v;
 		vertices[i].argb = request->vertices[i].color;
+		if (request->motion_marker == 8u) {
+			if (!(image.flags & TEX_F_RADAR_SWEEP_PADDED)) goto rollback;
+			vertices[i].u = (32.0f + 63.0f * vertices[i].u) / 127.0f;
+			vertices[i].v = (32.0f + 63.0f * vertices[i].v) / 127.0f;
+		}
 		if (vertices[i].u < 0.0f || vertices[i].u > 1.0f ||
 			vertices[i].v < 0.0f || vertices[i].v > 1.0f)
 			state.uv_extended = 1;
 	}
-	if (prepare_only) {
-		*prepared_tex0 = state.tex0;
-		*prepared_clamp = state.clamp;
-	} else {
-		/* CE vertices are viewport-relative: offset into this view and clip to it. */
-		if (hcu_bitmap_quad_place(&state, &target, vertices, placed) != 0) goto rollback;
-		memcpy(vertices, placed, sizeof(vertices));
 	if (request->screen_effect_mask && !prepare_only) {
 		/* Retail's zoom effect darkens the view by the mask's Y: framebuffer * (1 - Y), a black quad with alpha Y (the
-		 * CLUT is black with alpha Y). The mask's texels sit 1:1 on the pane, centred, and its edge texel is
-		 * extended over the rest (clamp). Corners are given in the HUD's virtual frame, which place() scales back. */
+		 * CLUT is black with alpha Y). The mask's texels sit 1:1 on the pane, centred, and the mask's border is one
+		 * constant value (the surround), which covers the rest of the pane. The GS UV register is unsigned, so a quad
+		 * whose corners lie outside the texture (negative UV) wraps to huge values and samples one clamped texel
+		 * everywhere: the whole pane was dimmed evenly, with no clear window and no enclosure ring. So the mask is drawn as
+		 * its own rectangle (UV in range) and the pane around it as constant-UV strips. Corners are in the HUD's
+		 * virtual frame, which place() scales back. */
 		float sx = (float)target.w / (float)screen_w, sy = (float)target.h / (float)screen_h;
 		float scale = sx < sy ? sx : sy;
 		float mw = (float)image.width, mh = (float)image.height;
-		float ox = ((float)target.w - mw) * 0.5f, oy = ((float)target.h - mh) * 0.5f;
-		float tx[2], ty[2];
-		unsigned k;
+		float pw = (float)target.w, ph = (float)target.h;
+		float rx0 = (pw - mw) * 0.5f, ry0 = (ph - mh) * 0.5f;
+		float cx0 = rx0 > 0.0f ? rx0 : 0.0f, cy0 = ry0 > 0.0f ? ry0 : 0.0f;
+		float cx1 = rx0 + mw < pw ? rx0 + mw : pw, cy1 = ry0 + mh < ph ? ry0 + mh : ph;
+		struct { float x0, y0, x1, y1; int inside; } rects[5];
+		unsigned n_rects = 0, r, k;
 		if (!(scale > 0.0f)) goto rollback;
-		tx[0] = -ox; tx[1] = (float)target.w - ox;
-		ty[0] = -oy; ty[1] = (float)target.h - oy;
-		for (k = 0; k < 4; k++) {
-			vertices[k].x = (k == 1 || k == 2) ? (float)target.w / scale : 0.0f;
-			vertices[k].y = (k >= 2) ? (float)target.h / scale : 0.0f;
-			/* put_vertex maps u to 0.5 + u * (width - 1) texels */
-			vertices[k].u = (tx[(k == 1 || k == 2) ? 1 : 0] - 0.5f) / (mw - 1.0f);
-			vertices[k].v = (ty[(k >= 2) ? 1 : 0] - 0.5f) / (mh - 1.0f);
-			vertices[k].argb = 0xFFFFFFFFu;
-		}
+		if (!(cx1 > cx0 && cy1 > cy0)) { cx0 = cx1 = cy0 = cy1 = 0.0f; }
+		if (cx1 > cx0) { rects[n_rects].x0 = cx0; rects[n_rects].y0 = cy0; rects[n_rects].x1 = cx1; rects[n_rects].y1 = cy1; rects[n_rects++].inside = 1; }
+		if (cy0 > 0.0f) { rects[n_rects].x0 = 0.0f; rects[n_rects].y0 = 0.0f; rects[n_rects].x1 = pw; rects[n_rects].y1 = cy0; rects[n_rects++].inside = 0; }
+		if (cy1 < ph) { rects[n_rects].x0 = 0.0f; rects[n_rects].y0 = cy1; rects[n_rects].x1 = pw; rects[n_rects].y1 = ph; rects[n_rects++].inside = 0; }
+		if (cx0 > 0.0f) { rects[n_rects].x0 = 0.0f; rects[n_rects].y0 = cy0; rects[n_rects].x1 = cx0; rects[n_rects].y1 = cy1; rects[n_rects++].inside = 0; }
+		if (cx1 < pw && cx1 > cx0) { rects[n_rects].x0 = cx1; rects[n_rects].y0 = cy0; rects[n_rects].x1 = pw; rects[n_rects].y1 = cy1; rects[n_rects++].inside = 0; }
 		state.blend = HCU_BITMAP_BLEND_ALPHA;
 		state.point_sampled = 1;
-		state.uv_extended = 1;
+		state.uv_extended = 1;   /* the last texel edge is just above 1.0; the corners are never negative */
 		state.clamp = GS_CLAMP(1, 1, 0, image.width - 1u, 0, image.height - 1u);
+		for (r = 0; r < n_rects; r++) {
+			/* put_vertex maps u to 0.5 + u * (width - 1) texels: a texel coordinate t is u = (t - 0.5) / (width - 1) */
+			for (k = 0; k < 4; k++) {
+				float px = (k == 1 || k == 2) ? rects[r].x1 : rects[r].x0;
+				float py = (k >= 2) ? rects[r].y1 : rects[r].y0;
+				float tu = rects[r].inside ? 0.5f + (px - rx0) : 0.5f, tv = rects[r].inside ? 0.5f + (py - ry0) : 0.5f;
+				vertices[k].x = px / scale; vertices[k].y = py / scale;
+				vertices[k].u = (tu - 0.5f) / (mw - 1.0f);
+				vertices[k].v = (tv - 0.5f) / (mh - 1.0f);
+				vertices[k].argb = 0xFFFFFFFFu;
+			}
+			/* CE vertices are viewport-relative: offset into this view and clip to it. */
+			if (hcu_bitmap_quad_place(&state, &target, vertices, placed) != 0) goto rollback;
+			if (hcu_bitmap_quad_emit_validated(geometry_chain, &image, &state, placed) != HCU_BITMAP_QUAD_OK) goto rollback;
+		}
+		mask_emitted = 1;
 	}
+	if (prepare_only) {
+		*prepared_tex0 = state.tex0;
+		*prepared_clamp = state.clamp;
+	} else if (!mask_emitted) {
+		/* CE vertices are viewport-relative: offset into this view and clip to it. */
+		if (hcu_bitmap_quad_place(&state, &target, vertices, placed) != 0) goto rollback;
+		memcpy(vertices, placed, sizeof(vertices));
+		/* Mask pass: Cd*As, and drop texels with no alpha so the square's corners
+		 * do not blacken the housing. The white disc is a no-op inside the circle. */
+		if (request->motion_marker == 4u) {
+			state.blend = HCU_BITMAP_BLEND_DEST_SRC_ALPHA;
+			state.alpha_test = HCU_BITMAP_ALPHA_TEST_FILL;
+			state.alpha_ref = 1;
+		}
 		if (request->has_meter & HALO_PS2_BITMAP_METER_PRESENT) {
 			int palette = meter_emit_palette(context, &image, &state, vertices, request, tbp, tbw,
 				upload_chain, geometry_chain, lease);
 			if (palette < 0) goto rollback;
 			if (!palette && meter_emit(geometry_chain, &image,
 				&state, vertices, request) != HCU_BITMAP_QUAD_OK)
+				goto rollback;
+		} else if (request->motion_marker == 8u) {
+			if (hcu_radar_sweep_emit(geometry_chain, &image, &state, vertices) != HCU_BITMAP_QUAD_OK)
+				goto rollback;
+		} else if (request->motion_marker == 3u || request->motion_marker == 5u) {
+			float sx = (float)target.w / (float)screen_w, sy = (float)target.h / (float)screen_h;
+			float scale = sx < sy ? sx : sy;
+			float cx, cy, rad;
+			if (scale > 1.0f) scale = 1.0f;
+			cx = request->motion_disc_x * scale + (float)target.x;
+			cy = request->motion_disc_y * scale + (float)target.y;
+			rad = request->motion_disc_radius * scale;
+			if (hcu_bitmap_quad_emit_circle_clip(geometry_chain, &image, &state, vertices, cx, cy, rad) !=
+				HCU_BITMAP_QUAD_OK)
 				goto rollback;
 		} else if (hcu_bitmap_quad_emit_validated(geometry_chain, &image,
 			&state, vertices) != HCU_BITMAP_QUAD_OK) {
@@ -1678,6 +1758,9 @@ int32_t hcu_bitmap_dispatch_screen_effect_mask_complement_clut(
 			binding->chunk_id, &chunk) != HCU_ASSET_PROFILE_OK || chunk.size > ctx->slot_stride ||
 		memcmp(chunk.sha256, binding->expected_chunk_sha256, 32) != 0)
 		return HCU_BITMAP_DISPATCH_E_IDENTITY;
+#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
+	hud_read_trace("mask-clut", binding->chunk_id, chunk.size);
+#endif
 	if (hcu_asset_profile_read_chunk_staged_profiled(ctx->profile, HCU_ASSET_CHUNK_MEDIA,
 		binding->chunk_id, ctx->staging_buffer, ctx->slot_stride, &stats) != HCU_ASSET_PROFILE_OK)
 		return HCU_BITMAP_DISPATCH_E_CHUNK;
@@ -1685,9 +1768,6 @@ int32_t hcu_bitmap_dispatch_screen_effect_mask_complement_clut(
 	ctx->counters.source_bytes += chunk.size;
 	ctx->counters.hash_checks++;
 	ctx->counters.read_calls += stats.payload_read_calls;
-#if defined(HALO_PS2_C3_LAG_TRACE) && HALO_PS2_C3_LAG_TRACE
-	hud_read_trace("mask-clut", binding->chunk_id, chunk.size);
-#endif
 	ctx->counters.read_bytes += stats.payload_read_bytes;
 	ctx->counters.read_cycles += stats.read_cycles;
 	ctx->counters.hash_cycles += stats.hash_cycles;
@@ -1755,6 +1835,138 @@ void hcu_bitmap_dispatch_release(hcu_bitmap_source_slot *slots,
 	lease->active = 0;
 }
 
+/* A radar group is one transaction on the geometry chain. Successfully queued
+ * texture uploads retain their leases even if a later member cannot be admitted;
+ * dropping only the scratch/draw commands leaves those cache publications valid. */
+static hcu_bitmap_dispatch_status dispatch_radar_group(hcu_bitmap_dispatch_context *ctx,
+	const halo_ps2_bitmap_request_reader *reader, uint32_t first, uint32_t last,
+	hcu_bitmap_rect target)
+{
+	const halo_ps2_bitmap_request *begin = &reader->requests[first];
+	chain_t geometry_before;
+	uint8_t used_pages[64];
+	uint32_t words, pages, slot_index, page_first, i, p, textures = last - first - 1u;
+	uint32_t scratch_words, kick_seq = bsp_render_kick_seq ? bsp_render_kick_seq() + 1u : 0u;
+	hcu_bitmap_source_slot *scratch_slot;
+	hcu_bitmap_dispatch_status status = HCU_BITMAP_DISPATCH_E_CAPACITY;
+	hcu_bitmap_lease scratch_lease;
+	hcu_bitmap_quad_state_t state;
+	hcu_bitmap_vertex_t vertices[4], placed[4];
+	tex_info image;
+	float cx = begin->motion_disc_x, cy = begin->motion_disc_y, radius = begin->motion_disc_radius;
+	if (!ctx->flash_frame_base || !ctx->radar_zbuf_base || !ctx->geometry_chain || !ctx->upload_chain ||
+		!ctx->slots || ctx->slot_count < HCU_BITMAP_COMPOSE_OUTPUT_COUNT ||
+		!isfinite(cx) || !isfinite(cy) || !isfinite(radius) || radius <= 0.0f ||
+		!bsp_render_hud_effect_texture_base_words || !bsp_render_hud_effect_texture_page_count ||
+		bsp_render_hud_effect_texture_base_words(&words) != 0 ||
+		bsp_render_hud_effect_texture_page_count(&pages) != 0 || (words & 2047u))
+		return HCU_BITMAP_DISPATCH_E_UNSUPPORTED;
+	if (pages > sizeof(used_pages) || pages < HCU_RADAR_PAGES ||
+		textures + 1u > ctx->lease_capacity - ctx->lease_count ||
+		!chain_has_space(ctx->geometry_chain, 500u + textures * 55u))
+		return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	/* The producer emits blips, exactly one sweep, then one mask. */
+	if (textures < 2u || reader->requests[last - 2u].motion_marker != 3u ||
+		reader->requests[last - 1u].motion_marker != 4u)
+		return HCU_BITMAP_DISPATCH_E_ARGUMENT;
+	for (i = first + 1u; i < last; ++i)
+		if (reader->requests[i].view_index != begin->view_index ||
+			reader->requests[i].generation != begin->generation ||
+			(i < last - 2u && reader->requests[i].motion_marker != 5u))
+			return HCU_BITMAP_DISPATCH_E_ARGUMENT;
+	memset(used_pages, 0, sizeof(used_pages));
+	slot_index = UINT32_MAX;
+	for (i = ctx->slot_count - HCU_BITMAP_COMPOSE_OUTPUT_COUNT; i < ctx->slot_count; ++i) {
+		hcu_bitmap_source_slot *slot = &ctx->slots[i];
+		if (!slot->valid && !slot->readers) { if (slot_index == UINT32_MAX) slot_index = i; continue; }
+		if (slot->cache_key != UINT16_MAX || !slot->reserved8) continue;
+		if (slot->gs_page_first > pages || slot->gs_page_count > pages - slot->gs_page_first)
+			return HCU_BITMAP_DISPATCH_E_CAPACITY;
+		for (p = 0; p < slot->gs_page_count; ++p) used_pages[slot->gs_page_first + p] = 1;
+	}
+	if (slot_index == UINT32_MAX) return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	for (page_first = 0; page_first + HCU_RADAR_PAGES <= pages; ++page_first)
+		if (!used_pages[page_first] && !used_pages[page_first + 1u]) break;
+	if (page_first + HCU_RADAR_PAGES > pages) return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	scratch_words = words + page_first * HCU_BITMAP_PAGE_WORDS;
+	if (scratch_words / HCU_BITMAP_PAGE_WORDS + HCU_RADAR_PAGES > 512u)
+		return HCU_BITMAP_DISPATCH_E_CAPACITY;
+	scratch_slot = &ctx->slots[slot_index];
+	memset(scratch_slot, 0, sizeof(*scratch_slot));
+	scratch_slot->valid = 1; scratch_slot->readers = 1;
+	scratch_slot->cache_key = UINT16_MAX; scratch_slot->reserved8 = 1;
+	scratch_slot->gs_page_first = (uint16_t)page_first; scratch_slot->gs_page_count = HCU_RADAR_PAGES;
+	memset(&scratch_lease, 0, sizeof(scratch_lease));
+	scratch_lease.active = 1; scratch_lease.slot = (uint16_t)slot_index;
+	scratch_lease.cache_key = UINT16_MAX; scratch_lease.generation = begin->generation; scratch_lease.kick_seq = kick_seq;
+	geometry_before = *ctx->geometry_chain;
+	if (!hcu_radar_target_begin(ctx->geometry_chain, scratch_words / HCU_BITMAP_PAGE_WORDS)) goto rollback_radar;
+	for (i = first + 1u; i < last; ++i) {
+		halo_ps2_bitmap_request copy = reader->requests[i];
+		hcu_bitmap_lease *lease = &ctx->leases[ctx->lease_count];
+		unsigned v;
+		memset(lease, 0, sizeof(*lease));
+		if (copy.motion_marker == 5u) {
+			for (v = 0; v < 4u; ++v) {
+				copy.vertices[v].x = (copy.vertices[v].x - cx) * (32.0f / radius) + 32.0f;
+				copy.vertices[v].y = (copy.vertices[v].y - cy) * (32.0f / radius) + 32.0f;
+			}
+			copy.motion_marker = 10u;
+		} else {
+			/* Xbox's deliberately oversized NDC quad in its 64-square target. */
+			for (v = 0; v < 4u; ++v) {
+				copy.vertices[v].x = (v == 1u || v == 2u) ? 65.5f : -0.5f;
+				copy.vertices[v].y = v >= 2u ? 64.5f : -1.5f;
+				if (copy.motion_marker == 4u) {
+					copy.vertices[v].u = (v == 1u || v == 2u) ? 0.0f : 1.0f;
+					copy.vertices[v].v = v >= 2u ? 1.0f : 0.0f;
+				}
+			}
+			copy.motion_marker = copy.motion_marker == 3u ? 8u : 9u;
+		}
+		status = dispatch_request_impl(ctx, &copy, ctx->bindings, ctx->binding_count, ctx->profile,
+			ctx->expected_generation, ctx->cache, ctx->journal, ctx->cache_readers, ctx->cache_reader_count,
+			ctx->slots, ctx->slot_count, ctx->source_storage, ctx->source_storage_bytes, ctx->slot_stride,
+			ctx->staging_buffer, ctx->staging_buffer_bytes, ctx->upload_chain, ctx->geometry_chain,
+			ctx->texture_page_base_words, ctx->clut_base_words, 64, 64, (hcu_bitmap_rect){ 0, 0, 64, 64 },
+			lease, 0, NULL, NULL);
+		/* A blip whose texture is not resident yet (first use, or the texture cache deferred it) is left out of
+		 * this frame only; dropping the group for it blanked the whole tracker every time blips appeared. The
+		 * deferral rolled back with no state change. */
+		if (status == HCU_BITMAP_DISPATCH_E_DEFERRED && copy.motion_marker == 10u) {
+			s_hud_stats.by_reason[HCU_HUD_DEFER_TEXTURE]++;
+			continue;
+		}
+		if (status != HCU_BITMAP_DISPATCH_OK) goto rollback_radar;
+		lease->kick_seq = kick_seq; ctx->lease_count++;
+	}
+	if (!hcu_radar_target_restore(ctx->geometry_chain, ctx->flash_frame_base, ctx->radar_zbuf_base,
+		ctx->screen_w, ctx->screen_h)) goto rollback_radar;
+	memset(&image, 0, sizeof(image)); image.width = image.height = 64; image.psm = GS_PSMCT32;
+	memset(&state, 0, sizeof(state)); state.screen_w = ctx->screen_w; state.screen_h = ctx->screen_h;
+	state.tex0 = GS_TEX0(scratch_words / 64u, 1, GS_PSMCT32, 6, 6, 1, 0, 0, GS_PSMCT32, 0, 0, 0);
+	state.clamp = GS_CLAMP(1, 1, 0, 63, 0, 63); state.blend = HCU_BITMAP_BLEND_RAW_ADD;
+	state.z = 0xFFFFFFu; state.texture_layers = 1;
+	for (i = 0; i < 4u; ++i) {
+		vertices[i].x = cx + ((i == 1u || i == 2u) ? radius : -radius);
+		vertices[i].y = cy + (i >= 2u ? radius : -radius);
+		vertices[i].u = (i == 1u || i == 2u) ? 1.0f : 0.0f;
+		vertices[i].v = i >= 2u ? 1.0f : 0.0f; vertices[i].argb = 0xFFFFFFFFu;
+	}
+	if (hcu_bitmap_quad_place(&state, &target, vertices, placed) != 0 ||
+		hcu_bitmap_quad_emit_validated(ctx->geometry_chain, &image, &state, placed) != HCU_BITMAP_QUAD_OK ||
+		!hcu_radar_target_restore(ctx->geometry_chain, ctx->flash_frame_base, ctx->radar_zbuf_base,
+			ctx->screen_w, ctx->screen_h)) goto rollback_radar;
+	ctx->leases[ctx->lease_count++] = scratch_lease;
+	return HCU_BITMAP_DISPATCH_OK;
+
+rollback_radar:
+	*ctx->geometry_chain = geometry_before;
+	hcu_bitmap_dispatch_release(ctx->slots, ctx->slot_count, ctx->cache_readers,
+		ctx->cache_reader_count, &scratch_lease);
+	return status == HCU_BITMAP_DISPATCH_OK ? HCU_BITMAP_DISPATCH_E_CAPACITY : status;
+}
+
 int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 	void *context)
 {
@@ -1779,27 +1991,45 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 	/* leased entries stay protected for the whole batch; the touch is idempotent within the frame */
 	hcu_bitmap_dispatch_touch_cache(ctx->cache, ctx->cache_readers, ctx->cache_reader_count);
 	for (i = 0; i < reader->count; i++) {
-		hcu_bitmap_lease *lease = &ctx->leases[ctx->lease_count];
+		hcu_bitmap_lease *lease;
 		hcu_bitmap_dispatch_status status;
 		hcu_bitmap_rect target;
 		/* A captured effect mask is consumed by a native pre-HUD backend when one is active. Without one it is
 		 * drawn below as the retail scope darkening (a black quad whose alpha is the mask's Y). */
 		if (reader->requests[i].screen_effect_mask && ctx->screen_effect_backend_active)
 			continue; /* a native backend draws it before the HUD */
-		memset(lease, 0, sizeof(*lease));
 		if (hcu_bitmap_view_resolve(ctx->views, ctx->view_count, reader->requests[i].view_index,
 			ctx->screen_w, ctx->screen_h, &target) != 0) {
 			if (ctx->first_error == HCU_BITMAP_DISPATCH_OK) ctx->first_error = HCU_BITMAP_DISPATCH_E_VIEW;
 			continue;
 		}
+		if (reader->requests[i].motion_marker == 6u) {
+			uint32_t end = i + 1u;
+			while (end < reader->count && reader->requests[end].motion_marker != 7u &&
+				reader->requests[end].motion_marker != 6u) ++end;
+			if (end < reader->count && reader->requests[end].motion_marker == 7u &&
+				reader->requests[end].view_index == reader->requests[i].view_index) {
+				status = dispatch_radar_group(ctx, reader, i, end, target);
+				if (status == HCU_BITMAP_DISPATCH_OK) s_hud_stats.drawn++;
+				else hud_defer(ctx, status == HCU_BITMAP_DISPATCH_E_CAPACITY || status == HCU_BITMAP_DISPATCH_E_BUSY ?
+					HCU_HUD_DEFER_RADAR_CAPACITY : HCU_HUD_DEFER_RADAR_OTHER, &reader->requests[i]);
+				i = end;
+			} else {
+				hud_defer(ctx, HCU_HUD_DEFER_RADAR_UNBRACKETED, &reader->requests[i]);
+				i = end ? end - 1u : end;
+			}
+			continue;
+		}
+		/* A partial or legacy unbracketed group must never modify the framebuffer. */
+		if (reader->requests[i].motion_marker) continue;
 		/* Screen flash: untextured, so no binding, texture lease or cache entry. */
 		if (reader->requests[i].screen_flash) {
 			hcu_bitmap_quad_status flash = hcu_bitmap_quad_emit_flash(ctx->geometry_chain,
 				ctx->screen_w, ctx->screen_h, &target, 0xFFFFFFu,
 				(int16_t)reader->requests[i].screen_flash_type, reader->requests[i].vertices[0].color,
 				reader->requests[i].vertices[1].color & 255u, ctx->flash_frame_base);
-			if (flash == HCU_BITMAP_QUAD_OK) ctx->screen_flashes++;
-			else if (flash == HCU_BITMAP_QUAD_CAPACITY) ctx->counters.deferred++;
+			if (flash == HCU_BITMAP_QUAD_OK) { ctx->screen_flashes++; s_hud_stats.drawn++; }
+			else if (flash == HCU_BITMAP_QUAD_CAPACITY) hud_defer(ctx, HCU_HUD_DEFER_QUAD_SPACE, &reader->requests[i]);
 			else if (ctx->first_error == HCU_BITMAP_DISPATCH_OK) ctx->first_error = HCU_BITMAP_DISPATCH_E_ARGUMENT;
 			continue;
 		}
@@ -1811,12 +2041,13 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 				(reader->requests[i].vertices[0].y + reader->requests[i].vertices[2].y) * 0.5f,
 				reader->requests[i].vertices[2].y - reader->requests[i].vertices[0].y,
 				reader->requests[i].vertices[0].color);
-			if (glyph == HCU_BITMAP_QUAD_CAPACITY) ctx->counters.deferred++;
+			if (glyph == HCU_BITMAP_QUAD_CAPACITY) hud_defer(ctx, HCU_HUD_DEFER_QUAD_SPACE, &reader->requests[i]);
+			else if (glyph == HCU_BITMAP_QUAD_OK) s_hud_stats.drawn++;
 			continue;
 		}
-		/* Motion-sensor blip or sweep: untextured, same virtual-frame vertices as the HUD.
-		 * A sweep (motion_disc_radius set) is a ring clipped to the radar circle. */
-		if (reader->requests[i].motion_marker) {
+		/* Untextured motion marker (1 add, 2 subtract). 3+ are retail bitmaps and
+		 * fall through to the textured path below. */
+		if (reader->requests[i].motion_marker && reader->requests[i].motion_marker < 3u) {
 			hcu_bitmap_vertex_t marker_v[4];
 			hcu_bitmap_quad_status marker;
 			unsigned k;
@@ -1839,20 +2070,31 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 				marker = hcu_bitmap_quad_emit_marker(ctx->geometry_chain, ctx->screen_w, ctx->screen_h,
 					&target, marker_v, reader->requests[i].motion_marker == 2u);
 			}
-			if (marker == HCU_BITMAP_QUAD_CAPACITY) ctx->counters.deferred++;
+			if (marker == HCU_BITMAP_QUAD_CAPACITY) hud_defer(ctx, HCU_HUD_DEFER_QUAD_SPACE, &reader->requests[i]);
+			else if (marker == HCU_BITMAP_QUAD_OK) s_hud_stats.drawn++;
 			continue;
 		}
+		if (ctx->lease_count >= ctx->lease_capacity) { hud_defer(ctx, HCU_HUD_DEFER_LEASES, &reader->requests[i]); continue; }
+		lease = &ctx->leases[ctx->lease_count];
+		memset(lease, 0, sizeof(*lease));
 		/* A run of text: composed into one texture, so it takes a lease like the multiply overlay. */
 		if (reader->requests[i].text_run) {
 			status = dispatch_text_run(ctx, reader->queue, &reader->requests[i], target, lease);
 			if (status == HCU_BITMAP_DISPATCH_OK) {
 				lease->kick_seq = bsp_render_kick_seq ? bsp_render_kick_seq() + 1u : 0u;
 				ctx->lease_count++;
+				s_hud_stats.drawn++;
 			} else if (status == HCU_BITMAP_DISPATCH_E_BUSY || status == HCU_BITMAP_DISPATCH_E_CAPACITY) {
-				ctx->counters.deferred++;   /* not drawn this frame; the string is queued again next frame */
+				/* not drawn this frame; the string is queued again next frame */
+				hud_defer(ctx, status == HCU_BITMAP_DISPATCH_E_BUSY ? HCU_HUD_DEFER_TEXT_BUSY : HCU_HUD_DEFER_TEXT_CAPACITY,
+					&reader->requests[i]);
 			}
 			continue;
 		}
+		/* A multiply overlay faded to nothing (the sniper's angle ticks while unzoomed) draws nothing:
+		 * its primary map is only a mask and must never be drawn plain. */
+		if (reader->requests[i].has_multiply_map && reader->requests[i].multiply_tint[3] == 0u)
+			continue;
 		status = reader->requests[i].has_multiply_map ?
 			dispatch_multiply_request(ctx, &reader->requests[i], target, lease) :
 			dispatch_request_impl(ctx, &reader->requests[i], ctx->bindings,
@@ -1860,10 +2102,6 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 			ctx->cache, ctx->journal, ctx->cache_readers, ctx->cache_reader_count,
 			ctx->slots, ctx->slot_count,
 			ctx->source_storage, ctx->source_storage_bytes, ctx->slot_stride,
-		/* A multiply overlay faded to nothing (the sniper's angle ticks while unzoomed) draws nothing:
-		 * its primary map is only a mask and must never be drawn plain. */
-		if (reader->requests[i].has_multiply_map && reader->requests[i].multiply_tint[3] == 0u)
-			continue;
 			ctx->staging_buffer, ctx->staging_buffer_bytes,
 			ctx->upload_chain, ctx->geometry_chain,
 			ctx->texture_page_base_words, ctx->clut_base_words,
@@ -1888,9 +2126,10 @@ int hcu_bitmap_dispatch_reader(const halo_ps2_bitmap_request_reader *reader,
 			/* C3.10: dispatch runs inside the parent emit window, so the upload rides the next kick */
 			lease->kick_seq = bsp_render_kick_seq ? bsp_render_kick_seq() + 1u : 0u;
 			ctx->lease_count++;
+			s_hud_stats.drawn++;
 		} else if (status == HCU_BITMAP_DISPATCH_E_DEFERRED) {
 			/* Rolled back with no state change; the request is not drawn this frame and CE re-issues it. */
-			ctx->counters.deferred++;
+			hud_defer(ctx, HCU_HUD_DEFER_TEXTURE, &reader->requests[i]);
 		} else if (ctx->first_error == HCU_BITMAP_DISPATCH_OK) ctx->first_error = status;
 	}
 	return ctx->first_error;

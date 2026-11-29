@@ -84,6 +84,30 @@ typedef struct {
 	uint32_t deferred;
 } hcu_bitmap_dispatch_counters;
 
+/* Why a HUD request was not drawn this frame (telemetry). Kept apart from the context so its layout does not move. */
+enum {
+	HCU_HUD_DEFER_RADAR_CAPACITY,   /* radar group: no free compose slot, pages, leases or chain space */
+	HCU_HUD_DEFER_RADAR_OTHER,      /* radar group: any other status */
+	HCU_HUD_DEFER_RADAR_UNBRACKETED,/* radar begin marker without its end */
+	HCU_HUD_DEFER_QUAD_SPACE,       /* flash, glyph or motion marker: geometry chain full */
+	HCU_HUD_DEFER_LEASES,           /* lease table full */
+	HCU_HUD_DEFER_TEXT_BUSY,        /* text run: no free compose output slot */
+	HCU_HUD_DEFER_TEXT_CAPACITY,    /* text run: compose pool, pages or chain full */
+	HCU_HUD_DEFER_TEXTURE,          /* textured request: GS texture cache deferred it */
+	HCU_HUD_DEFER_REASONS
+};
+typedef struct {
+	uint32_t drawn;                 /* running totals */
+	uint32_t deferred;
+	uint32_t by_reason[HCU_HUD_DEFER_REASONS];
+	uint32_t last_deferred_key;     /* (bitmap tag index & 0xffff) << 16 | bitmap index of the latest deferral */
+	uint32_t gs_miss_chunk;         /* chunk of the latest HUD texture that was not in the GS texture cache */
+	uint32_t disc_miss_chunk, disc_miss_bytes; /* the latest HUD chunk read from disc (not in the chunk cache) */
+} hcu_bitmap_hud_stats;
+void hcu_bitmap_dispatch_hud_stats(hcu_bitmap_hud_stats *out);
+/* HUD chunk cache: bytes held, region size and chunks stored since the map's cache was reset (each one a disc read). */
+void hcu_bitmap_dispatch_chunk_cache_stats(uint32_t *used, uint32_t *capacity, uint32_t *stores);
+
 typedef enum {
 	HCU_BITMAP_DISPATCH_OK = 0,
 	HCU_BITMAP_DISPATCH_E_ARGUMENT = -1,
@@ -181,6 +205,8 @@ typedef struct {
 	uint8_t screen_effect_backend_active;
 	/* GS FRAME_1 of the frame's draw buffer (FBMSK clear), set each frame by the screen-effect hook; 0 when unknown. */
 	uint64_t flash_frame_base;
+	/* Matching read-only ZBUF state for the radar's temporary render target. */
+	uint64_t radar_zbuf_base;
 } hcu_bitmap_dispatch_context;
 
 /* Snapshot the native parameter block from a sealed CE queue. The current PS2

@@ -10,7 +10,7 @@ from collections import defaultdict
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools"
 sys.path.insert(0, str(TOOLS))
-from hcu_profile_bitmap import serialize_bitmap, FACE0_GEL_BITMAPS  # noqa: E402
+from hcu_profile_bitmap import serialize_bitmap, FACE0_GEL_BITMAPS, BITMAP_CONVERSION_VERSION  # noqa: E402
 import hcu_profile_consumer_exclusions as exclusion_rules  # noqa: E402
 from hcu_profile_media import build_media  # noqa: E402
 from audit_hcu_profile_non2d import FIELD_RULES  # noqa: E402
@@ -303,7 +303,7 @@ def build_complete_media(sources: dict, tags: list, bitmap_schema: dict,
                          for consumer in row["schema_consumers"]})}
                       for index,row in non2d_rows.items()}
         decision_sha=hashlib.sha256(json.dumps(cache_policy,sort_keys=True,separators=(",",":")).encode()).hexdigest()
-        bitmap_key=(source_sha,int(tag["source_datum"]),decision_sha)
+        bitmap_key=(BITMAP_CONVERSION_VERSION,source_sha,int(tag["source_datum"]),decision_sha)
         asset=(bitmap_cache or {}).get(bitmap_key) if bitmap_cache is not None else None
         if asset is None:
             asset = serialize_bitmap(sources, owner, bitmap_schema, source_sha256=source_sha,

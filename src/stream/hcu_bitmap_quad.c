@@ -38,14 +38,21 @@ static void put_vertex(uint64_t *q,const hcu_bitmap_vertex_t *v,const hcu_bitmap
 {
 	uint32_t r=gs_channel((v->argb>>16)&255u),g=gs_channel((v->argb>>8)&255u);
 	uint32_t b=gs_channel(v->argb&255u),a=gs_channel(v->argb>>24);
-	/* A tag colour with alpha 0 still tints; the texture's own alpha is the
-	 * coverage. Modulate would otherwise zero every HUD sprite. */
-	if(!a) a=128u;
+	/* Zero alpha is meaningful: mode 7 still adds source RGB, while leaving
+	 * the destination intact. Do not replace zero by opaque coverage. */
 	float u=0.5f+v->u*((float)t->width-1.0f), vv=0.5f+v->v*((float)t->height-1.0f);
 	q[0]=(uint64_t)r|(uint64_t)g<<32; q[1]=(uint64_t)b|(uint64_t)a<<32;
 	q[2]=(uint64_t)fixed_uv(u)|(uint64_t)fixed_uv(vv)<<32; q[3]=0;
 	q[4]=(uint64_t)gs_coord(v->x,s->screen_w)|(uint64_t)gs_coord(v->y,s->screen_h)<<32;
 	q[5]=s->z&0xFFFFFFu;
+}
+
+static void put_untextured_vertex(uint64_t *q,const hcu_bitmap_vertex_t *v,
+	const hcu_bitmap_quad_state_t *s,const tex_info *t)
+{
+	put_vertex(q,v,s,t);
+	q[0]=(uint64_t)((v->argb>>16)&255u)|(uint64_t)((v->argb>>8)&255u)<<32;
+	q[1]=(q[1]&0xFFFFFFFF00000000ULL)|(v->argb&255u);
 }
 
 int hcu_bitmap_view_resolve(const hcu_bitmap_view *views, uint32_t view_count,
@@ -104,7 +111,7 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_validated(chain_t *c,const tex_info 
 	static const unsigned order[6]={0,1,2,0,2,3};
 	if(!c||!c->base||!validated_image||!s||!vertices||
 	   !s->screen_w||!s->screen_h||s->screen_w>4095u||s->screen_h>4095u||s->texture_layers!=1u||
-	   !s->clip_w||!s->clip_h||s->z>0xFFFFFFu||(unsigned)s->blend>HCU_BITMAP_BLEND_SUBTRACT ||
+	   !s->clip_w||!s->clip_h||s->z>0xFFFFFFu||(unsigned)s->blend>HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA ||
 	   s->alpha_test>HCU_BITMAP_ALPHA_TEST_EMPTY) return HCU_BITMAP_QUAD_INVALID;
 	x1=(uint32_t)s->clip_x+s->clip_w; y1=(uint32_t)s->clip_y+s->clip_h;
 	if(x1>s->screen_w||y1>s->screen_h) return HCU_BITMAP_QUAD_INVALID;
@@ -123,24 +130,21 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_validated(chain_t *c,const tex_info 
 		gx=2048.0f-(float)s->screen_w*0.5f+v->x; gy=2048.0f-(float)s->screen_h*0.5f+v->y;
 		if(gx<0.0f||gy<0.0f||gx>4095.0f||gy>4095.0f) return HCU_BITMAP_QUAD_INVALID;
 	}
-	/* Meter fills keep the two-pass premult (low texture alpha still adds Cs).
-	 * Ordinary HUD sprites use one straight-alpha pass, Cs*As+Cd*(1-As).
-	 * Retail mode 7 is Cs+Cd*(1-As); that second GIF tag sits after EOP and
-	 * the GS never draws it, so a sprite whose colour is Cs disappeared. */
-	{
-		int meter_premult=s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED && s->alpha_test;
-		data_qw=HCU_QUAD_DATA_QW+(meter_premult?21u:0u)+(s->alpha_test?2u:0u);
-	}
+	/* Retail mode 7 adds Cs without weighting it by As a second time.
+	 * GS expresses this as destination attenuation followed by raw addition. */
+	data_qw=HCU_QUAD_DATA_QW+
+		((s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED || s->blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA)?21u:0u)+(s->alpha_test?2u:0u);
 	if(c->overflow||c->qw>c->cap_qw||data_qw+1u>c->cap_qw-c->qw) return HCU_BITMAP_QUAD_CAPACITY;
 	prim=GS_PRIM(GSX_PRIM_TRIANGLE,1,1,0,s->blend==HCU_BITMAP_BLEND_OPAQUE?0:1,0,1,0,0);
 	alpha=s->blend==HCU_BITMAP_BLEND_ADD?GS_ALPHA(0,2,0,1,0):GS_ALPHA(0,1,0,1,0);
-	if(s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED && s->alpha_test) alpha=GS_ALPHA(2,1,0,1,0);
+	if(s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED) alpha=GS_ALPHA(2,1,0,1,0);
 	if(s->blend==HCU_BITMAP_BLEND_RAW_ADD) alpha=GS_ALPHA(0,2,2,1,128);
 	if(s->blend==HCU_BITMAP_BLEND_SUBTRACT) alpha=GS_ALPHA(1,0,2,2,128);
+	if(s->blend==HCU_BITMAP_BLEND_DEST_SRC_ALPHA || s->blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA) alpha=GS_ALPHA(1,2,0,2,0);
 	w=(uint32_t*)chain_cnt(c,data_qw,0); if(!w) return HCU_BITMAP_QUAD_CAPACITY;
 	w[0]=VIF_CODE(VIF_NOP,0,0); w[1]=VIF_CODE(VIF_NOP,0,0); w[2]=VIF_CODE(VIF_FLUSHA,0,0); w[3]=VIF_CODE(VIF_DIRECT,0,data_qw-1u);
 	q=(uint64_t*)(w+4);
-	q[0]=GIF_TAG(7,1,0,0,GIFX_FLG_PACKED,1); q[1]=GIF_REGS_AD;
+	q[0]=GIF_TAG(7,0,0,0,GIFX_FLG_PACKED,1); q[1]=GIF_REGS_AD;
 	q[2]=s->tex0; q[3]=GS_A_TEX0_1;
 	q[4]=GS_TEX1(1,0,s->point_sampled?0:1,s->point_sampled?0:1,0,0,0); q[5]=GS_A_TEX1_1;
 	q[6]=s->clamp ? s->clamp : GS_CLAMP(1,1,0,image.width-1u,0,image.height-1u); q[7]=GS_A_CLAMP_1;
@@ -151,12 +155,12 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_validated(chain_t *c,const tex_info 
 	q[11]=GS_A_TEST_1;
 	q[12]=framebuffer_xyoffset(s->screen_w,s->screen_h); q[13]=GS_A_XYOFFSET_1;
 	q[14]=scissor_value(s); q[15]=GS_A_SCISSOR_1;
-	q[16]=GIF_TAG(6,1,1,prim,GIFX_FLG_PACKED,3); q[17]=0x531; q+=18;
+	q[16]=GIF_TAG(6,(s->blend!=HCU_BITMAP_BLEND_PREMULTIPLIED && s->blend!=HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA && !s->alpha_test),1,prim,GIFX_FLG_PACKED,3); q[17]=0x531; q+=18;
 	for(i=0;i<6;i++,q+=6) put_vertex(q,&vertices[order[i]],s,&image);
-	if(s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED && s->alpha_test) {
-		q[0]=GIF_TAG(1,1,0,0,GIFX_FLG_PACKED,1); q[1]=GIF_REGS_AD;
+	if(s->blend==HCU_BITMAP_BLEND_PREMULTIPLIED || s->blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA) {
+		q[0]=GIF_TAG(1,0,0,0,GIFX_FLG_PACKED,1); q[1]=GIF_REGS_AD;
 		q[2]=GS_ALPHA(0,2,2,1,128); q[3]=GS_A_ALPHA_1;
-		q[4]=GIF_TAG(6,1,1,prim,GIFX_FLG_PACKED,3); q[5]=0x531; q+=6;
+		q[4]=GIF_TAG(6,!s->alpha_test,1,prim,GIFX_FLG_PACKED,3); q[5]=0x531; q+=6;
 		for(i=0;i<6;i++,q+=6) put_vertex(q,&vertices[order[i]],s,&image);
 	}
 	if(s->alpha_test){
@@ -174,6 +178,138 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit(chain_t *c,const tex_section *textur
 	if(!textures||!textures->data||image_index>=textures->texture_count) return HCU_BITMAP_QUAD_INVALID;
 	image=tex_get(textures,image_index);
 	return hcu_bitmap_quad_emit_validated(c,&image,s,vertices);
+}
+
+/* Clip a convex quad to a circle. 24 planes is enough for the radar disc;
+ * a quad already inside is not clipped. */
+#define HCU_CLIP_PLANES 24
+#define HCU_CLIP_VERTS 32
+
+typedef struct { float x, y, u, v; } hcu_clip_vert;
+
+static int hcu_quad_inside_circle(const hcu_bitmap_vertex_t v[4], float cx, float cy, float radius)
+{
+	unsigned i;
+	float r2 = radius * radius;
+	for (i = 0; i < 4u; i++) {
+		float dx = v[i].x - cx, dy = v[i].y - cy;
+		if (dx * dx + dy * dy > r2) return 0;
+	}
+	return 1;
+}
+
+static unsigned hcu_clip_circle(hcu_clip_vert *in, unsigned n, float cx, float cy, float radius, hcu_clip_vert *out)
+{
+	unsigned plane, i, count = n;
+	hcu_clip_vert buf[HCU_CLIP_VERTS];
+	hcu_clip_vert *src = in, *dst = out;
+	for (plane = 0; plane < HCU_CLIP_PLANES; plane++) {
+		float ang = (float)plane * (6.2831853f / (float)HCU_CLIP_PLANES);
+		float nx = cosf(ang), ny = sinf(ang);
+		unsigned w = 0;
+		if (count < 3u) return 0;
+		for (i = 0; i < count; i++) {
+			const hcu_clip_vert *a = &src[i], *b = &src[(i + 1u) % count];
+			float da = (a->x - cx) * nx + (a->y - cy) * ny - radius;
+			float db = (b->x - cx) * nx + (b->y - cy) * ny - radius;
+			int a_in = da <= 0.0f, b_in = db <= 0.0f;
+			if (a_in && b_in) {
+				if (w >= HCU_CLIP_VERTS) return 0;
+				dst[w++] = *b;
+			} else if (a_in || b_in) {
+				float t = da / (da - db);
+				hcu_clip_vert hit;
+				hit.x = a->x + (b->x - a->x) * t;
+				hit.y = a->y + (b->y - a->y) * t;
+				hit.u = a->u + (b->u - a->u) * t;
+				hit.v = a->v + (b->v - a->v) * t;
+				if (w >= HCU_CLIP_VERTS) return 0;
+				dst[w++] = hit;
+				if (b_in) {
+					if (w >= HCU_CLIP_VERTS) return 0;
+					dst[w++] = *b;
+				}
+			}
+		}
+		count = w;
+		if (dst == out) { src = out; dst = buf; }
+		else { memcpy(out, buf, count * sizeof(hcu_clip_vert)); src = out; dst = buf; }
+	}
+	if (src != out) memcpy(out, src, count * sizeof(hcu_clip_vert));
+	return count;
+}
+
+hcu_bitmap_quad_status hcu_bitmap_quad_emit_circle_clip(chain_t *c, const tex_info *image,
+	const hcu_bitmap_quad_state_t *s, const hcu_bitmap_vertex_t vertices[4],
+	float cx, float cy, float radius)
+{
+	hcu_clip_vert poly[HCU_CLIP_VERTS], clipped[HCU_CLIP_VERTS];
+	unsigned n, i, ntris, data_qw;
+	int two_pass = s && (s->blend == HCU_BITMAP_BLEND_PREMULTIPLIED || s->blend == HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA);
+	uint64_t prim, alpha;
+	uint32_t *w;
+	uint64_t *q;
+	if (!c || !image || !s || !vertices || !(radius > 0.0f)) return HCU_BITMAP_QUAD_INVALID;
+	if (hcu_quad_inside_circle(vertices, cx, cy, radius))
+		return hcu_bitmap_quad_emit_validated(c, image, s, vertices);
+	for (i = 0; i < 4u; i++) {
+		poly[i].x = vertices[i].x; poly[i].y = vertices[i].y;
+		poly[i].u = vertices[i].u; poly[i].v = vertices[i].v;
+	}
+	n = hcu_clip_circle(poly, 4u, cx, cy, radius, clipped);
+	if (n < 3u) return HCU_BITMAP_QUAD_OK;
+	ntris = n - 2u;
+	data_qw = 1u + 8u + 1u + ntris * 3u * 3u + (s->alpha_test ? 2u : 0u) + (two_pass ? 3u + ntris * 9u : 0u);
+	if (c->overflow || c->qw > c->cap_qw || data_qw + 1u > c->cap_qw - c->qw) return HCU_BITMAP_QUAD_CAPACITY;
+	prim = GS_PRIM(GSX_PRIM_TRIANGLE, 1, 1, 0, s->blend == HCU_BITMAP_BLEND_OPAQUE ? 0 : 1, 0, 1, 0, 0);
+	alpha = s->blend == HCU_BITMAP_BLEND_ADD ? GS_ALPHA(0, 2, 0, 1, 0) : GS_ALPHA(0, 1, 0, 1, 0);
+	if (s->blend == HCU_BITMAP_BLEND_PREMULTIPLIED) alpha = GS_ALPHA(2, 1, 0, 1, 0);
+	if (s->blend == HCU_BITMAP_BLEND_RAW_ADD) alpha = GS_ALPHA(0, 2, 2, 1, 128);
+	if (s->blend == HCU_BITMAP_BLEND_SUBTRACT) alpha = GS_ALPHA(1, 0, 2, 2, 128);
+	if (s->blend == HCU_BITMAP_BLEND_DEST_SRC_ALPHA || s->blend == HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA) alpha = GS_ALPHA(1, 2, 0, 2, 0);
+	w = (uint32_t *)chain_cnt(c, data_qw, 0);
+	if (!w) return HCU_BITMAP_QUAD_CAPACITY;
+	w[0] = VIF_CODE(VIF_NOP, 0, 0); w[1] = VIF_CODE(VIF_NOP, 0, 0);
+	w[2] = VIF_CODE(VIF_FLUSHA, 0, 0); w[3] = VIF_CODE(VIF_DIRECT, 0, data_qw - 1u);
+	q = (uint64_t *)(w + 4);
+	q[0] = GIF_TAG(7, 0, 0, 0, GIFX_FLG_PACKED, 1); q[1] = GIF_REGS_AD;
+	q[2] = s->tex0; q[3] = GS_A_TEX0_1;
+	q[4] = GS_TEX1(1, 0, s->point_sampled ? 0 : 1, s->point_sampled ? 0 : 1, 0, 0, 0); q[5] = GS_A_TEX1_1;
+	q[6] = s->clamp ? s->clamp : GS_CLAMP(1, 1, 0, image->width - 1u, 0, image->height - 1u); q[7] = GS_A_CLAMP_1;
+	q[8] = alpha; q[9] = GS_A_ALPHA_1;
+	q[10] = s->alpha_test ? GS_TEST(1, s->alpha_test == HCU_BITMAP_ALPHA_TEST_FILL ? 5 : 2, s->alpha_ref, 0, 0, 0, 1, 1)
+		: GS_TEST(0, 1, 0, 0, 0, 0, 1, 1);
+	q[11] = GS_A_TEST_1;
+	q[12] = framebuffer_xyoffset(s->screen_w, s->screen_h); q[13] = GS_A_XYOFFSET_1;
+	q[14] = scissor_value(s); q[15] = GS_A_SCISSOR_1;
+	q[16] = GIF_TAG(ntris * 3u, !two_pass && !s->alpha_test, 1, prim, GIFX_FLG_PACKED, 3); q[17] = 0x531; q += 18;
+	for (i = 1; i + 1u < n; i++) {
+		hcu_bitmap_vertex_t tri[3];
+		unsigned k;
+		tri[0].x = clipped[0].x; tri[0].y = clipped[0].y; tri[0].u = clipped[0].u; tri[0].v = clipped[0].v; tri[0].argb = vertices[0].argb;
+		tri[1].x = clipped[i].x; tri[1].y = clipped[i].y; tri[1].u = clipped[i].u; tri[1].v = clipped[i].v; tri[1].argb = vertices[0].argb;
+		tri[2].x = clipped[i + 1u].x; tri[2].y = clipped[i + 1u].y; tri[2].u = clipped[i + 1u].u; tri[2].v = clipped[i + 1u].v; tri[2].argb = vertices[0].argb;
+		for (k = 0; k < 3u; k++, q += 6) put_vertex(q, &tri[k], s, image);
+	}
+	if (two_pass) {
+		q[0] = GIF_TAG(1, 0, 0, 0, GIFX_FLG_PACKED, 1); q[1] = GIF_REGS_AD;
+		q[2] = GS_ALPHA(0, 2, 2, 1, 128); q[3] = GS_A_ALPHA_1;
+		q[4] = GIF_TAG(ntris * 3u, !s->alpha_test, 1, prim, GIFX_FLG_PACKED, 3); q[5] = 0x531; q += 6;
+	for (i = 1; i + 1u < n; i++) {
+		hcu_bitmap_vertex_t tri[3];
+		unsigned k;
+		tri[0].x = clipped[0].x; tri[0].y = clipped[0].y; tri[0].u = clipped[0].u; tri[0].v = clipped[0].v; tri[0].argb = vertices[0].argb;
+		tri[1].x = clipped[i].x; tri[1].y = clipped[i].y; tri[1].u = clipped[i].u; tri[1].v = clipped[i].v; tri[1].argb = vertices[0].argb;
+		tri[2].x = clipped[i + 1u].x; tri[2].y = clipped[i + 1u].y; tri[2].u = clipped[i + 1u].u; tri[2].v = clipped[i + 1u].v; tri[2].argb = vertices[0].argb;
+		for (k = 0; k < 3u; k++, q += 6) put_vertex(q, &tri[k], s, image);
+	}
+	}
+
+	if (s->alpha_test) {
+		q[0] = GIF_TAG(1, 1, 0, 0, GIFX_FLG_PACKED, 1); q[1] = GIF_REGS_AD;
+		q[2] = GS_TEST(0, 1, 0, 0, 0, 0, 1, 1); q[3] = GS_A_TEST_1;
+	}
+	return HCU_BITMAP_QUAD_OK;
 }
 
 /* Screen flash (CE _rasterizer_screen_flash, rasterizer_xbox_screen_effect.c). The request carries the flash
@@ -347,7 +483,7 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_flash(chain_t *c,uint16_t screen_w,u
 		q[0]=GIF_TAG(6,1,1,prim,GIFX_FLG_PACKED,3); q[1]=0x531; q+=2;
 		for(i=0;i<6;i++,q+=6){
 			tex_info none; memset(&none,0,sizeof(none)); none.width=1; none.height=1;
-			put_vertex(q,&v[order[i]],&s,&none);
+			put_untextured_vertex(q,&v[order[i]],&s,&none);
 			q[0]=(uint64_t)p->rgb[0]|(uint64_t)p->rgb[1]<<32; q[1]=(uint64_t)p->rgb[2]|(uint64_t)p->as<<32;
 		}
 	}
@@ -417,7 +553,7 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_ring(chain_t *c,uint16_t screen_w,ui
 		tri[0].x=px+ri*c0; tri[0].y=py+ri*s0; tri[1].x=px+ro*c0; tri[1].y=py+ro*s0;
 		tri[2].x=px+ro*c1; tri[2].y=py+ro*s1; tri[3].x=px+ri*c0; tri[3].y=py+ri*s0;
 		tri[4].x=px+ro*c1; tri[4].y=py+ro*s1; tri[5].x=px+ri*c1; tri[5].y=py+ri*s1;
-		for(k=0;k<6;k++){ tri[k].u=0.0f; tri[k].v=0.0f; tri[k].argb=argb; put_vertex(q,&tri[k],&s,&none); q+=6; }
+		for(k=0;k<6;k++){ tri[k].u=0.0f; tri[k].v=0.0f; tri[k].argb=argb; put_untextured_vertex(q,&tri[k],&s,&none); q+=6; }
 	}
 	return HCU_BITMAP_QUAD_OK;
 }
@@ -452,7 +588,7 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_marker(chain_t *c,uint16_t screen_w,
 	q[8]=scissor_value(&s); q[9]=GS_A_SCISSOR_1;
 	q[10]=GIF_TAG(6,1,1,prim,GIFX_FLG_PACKED,3); q[11]=0x531; q+=12;
 	{ tex_info none; memset(&none,0,sizeof(none)); none.width=1; none.height=1;
-	  for(i=0;i<6;i++,q+=6) put_vertex(q,&v[order[i]],&s,&none); }
+	  for(i=0;i<6;i++,q+=6) put_untextured_vertex(q,&v[order[i]],&s,&none); }
 	return HCU_BITMAP_QUAD_OK;
 }
 

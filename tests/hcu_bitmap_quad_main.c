@@ -28,9 +28,17 @@ int main(int argc,char **argv)
 	memset(&state,0,sizeof state); state.tex0=GS_TEX0(10,1,GS_PSMT8,3,3,1,0,30,GS_PSMCT32,0,0,1);
 	state.screen_w=640; state.screen_h=448; state.clip_w=640; state.clip_h=448;
 	state.z=0x1234; state.blend=HCU_BITMAP_BLEND_ALPHA; state.texture_layers=1;
+	if(argc>1 && strcmp(argv[1],"marker")==0){
+		uint64_t *m;
+		if(hcu_bitmap_quad_emit_marker(&chain,640,448,&(hcu_bitmap_rect){0,0,640,448},v,0)!=HCU_BITMAP_QUAD_OK) return 33;
+		m=(uint64_t*)((uint8_t*)memory+32);
+		if((uint32_t)m[12]!=255u || (uint32_t)(m[12]>>32)!=128u || (uint32_t)m[13]!=64u) return 34;
+		return 0;
+	}
 	if(argc>1 && strcmp(argv[1],"add")==0) state.blend=HCU_BITMAP_BLEND_ADD;
 	if(argc>1 && strcmp(argv[1],"opaque")==0) state.blend=HCU_BITMAP_BLEND_OPAQUE;
 	if(argc>1 && strcmp(argv[1],"premultiplied")==0) state.blend=HCU_BITMAP_BLEND_PREMULTIPLIED;
+	if(argc>1 && strcmp(argv[1],"source_dest_alpha")==0) state.blend=HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA;
 	if(argc>1 && strcmp(argv[1],"raw_add")==0) state.blend=HCU_BITMAP_BLEND_RAW_ADD;
 	if(argc>1 && strcmp(argv[1],"premultiplied_overflow")==0){
 		state.blend=HCU_BITMAP_BLEND_PREMULTIPLIED; chain.cap_qw=20;
@@ -49,7 +57,7 @@ int main(int argc,char **argv)
 		if(mq[10]!=GS_TEST(1,meter_test==HCU_BITMAP_ALPHA_TEST_FILL?5:2,77,0,0,0,1,1)||mq[11]!=GS_A_TEST_1) return 21;
 		/* TEST restored to off by a packet after both triangles; the draw itself is unchanged. */
 		if(mq[54]!=GIF_TAG(1,1,0,0,GIFX_FLG_PACKED,1)||mq[56]!=GS_TEST(0,1,0,0,0,0,1,1)||mq[57]!=GS_A_TEST_1) return 22;
-		if(mq[16]!=GIF_TAG(6,1,1,GS_PRIM(GSX_PRIM_TRIANGLE,1,1,0,1,0,1,0,0),GIFX_FLG_PACKED,3)||mq[17]!=0x531) return 23;
+		if(mq[16]!=GIF_TAG(6,!state.alpha_test && state.blend!=HCU_BITMAP_BLEND_PREMULTIPLIED && state.blend!=HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA,1,GS_PRIM(GSX_PRIM_TRIANGLE,1,1,0,1,0,1,0,0),GIFX_FLG_PACKED,3)||mq[17]!=0x531) return 23;
 		if(((uint8_t*)memory)[chain.qw*16u]!=0xA5) return 24;
 		return 0;
 	}
@@ -69,13 +77,13 @@ int main(int argc,char **argv)
 		if(status!=HCU_BITMAP_QUAD_INVALID||chain.qw!=0) return 12;
 		return 0;
 	}
-	if(status!=HCU_BITMAP_QUAD_OK||chain.qw!=29u) return 5;
+	if(status!=HCU_BITMAP_QUAD_OK||chain.qw!=((state.blend==HCU_BITMAP_BLEND_PREMULTIPLIED || state.blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA)?50u:29u)) return 5;
 	if(((memory[0]>>28)&7u)!=DMA_ID_CNT||(memory[0]&0xFFFFu)!=chain.qw-1u) return 6;
 	words=(uint32_t*)((uint8_t*)memory+16); if((words[3]&0xFFFFu)!=chain.qw-2u) return 7;
 	q=(uint64_t*)((uint8_t*)memory+32);
-	if(q[0]!=GIF_TAG(7,1,0,0,GIFX_FLG_PACKED,1)||q[1]!=GIF_REGS_AD||q[3]!=GS_A_TEX0_1) return 8;
+	if(q[0]!=GIF_TAG(7,0,0,0,GIFX_FLG_PACKED,1)||q[1]!=GIF_REGS_AD||q[3]!=GS_A_TEX0_1) return 8;
 	if(q[13]!=0x18u) return 8;
-	if(q[16]!=GIF_TAG(6,1,1,GS_PRIM(GSX_PRIM_TRIANGLE,1,1,0,state.blend==HCU_BITMAP_BLEND_OPAQUE?0:1,0,1,0,0),GIFX_FLG_PACKED,3)||q[17]!=0x531) return 9;
+	if(q[16]!=GIF_TAG(6,!state.alpha_test && state.blend!=HCU_BITMAP_BLEND_PREMULTIPLIED && state.blend!=HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA,1,GS_PRIM(GSX_PRIM_TRIANGLE,1,1,0,state.blend==HCU_BITMAP_BLEND_OPAQUE?0:1,0,1,0,0),GIFX_FLG_PACKED,3)||q[17]!=0x531) return 9;
 	/* Walk GIF NLOOP/NREG fields independently; DIRECT consumes initialized data exactly. */
 	{
 		unsigned consumed=0, direct=words[3]&0xFFFFu;
@@ -91,9 +99,24 @@ int main(int argc,char **argv)
 	}
 	{
 		uint64_t expected=GS_ALPHA(0,1,0,1,0);
+		if(state.blend==HCU_BITMAP_BLEND_PREMULTIPLIED)expected=GS_ALPHA(2,1,0,1,0);
+		if(state.blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA)expected=GS_ALPHA(1,2,0,2,0);
 		if(state.blend==HCU_BITMAP_BLEND_ADD)expected=GS_ALPHA(0,2,0,1,0);
 		if(state.blend==HCU_BITMAP_BLEND_RAW_ADD)expected=GS_ALPHA(0,2,2,1,128);
 		if(q[8]!=expected)return 13;
+	}
+	if(state.blend==HCU_BITMAP_BLEND_PREMULTIPLIED || state.blend==HCU_BITMAP_BLEND_SOURCE_DEST_ALPHA){
+		unsigned a;
+		if(q[56]!=GS_ALPHA(0,2,2,1,128)) return 30;
+		/* Independently evaluate both emitted GS blend equations. Source RGB
+		 * must survive zero alpha; sweep alpha scales the destination alone. */
+		for(a=0;a<=128;a+=64){
+			int src=73,dst=90;
+			int first=state.blend==HCU_BITMAP_BLEND_PREMULTIPLIED ? dst+(-dst*(int)a)/128 : dst*(int)a/128;
+			int expected=src+(state.blend==HCU_BITMAP_BLEND_PREMULTIPLIED ? dst*(128-(int)a)/128 : dst*(int)a/128);
+			if(first+src!=expected) return 31;
+		}
+		if((q[0]>>15)&1u || (q[16]>>15)&1u || !((q[58]>>15)&1u)) return 32;
 	}
 	/* Modulation unity is 128: CE white must not double the texture brightness. */
 	if((uint32_t)q[18]!=128u||(uint32_t)(q[18]>>32)!=64u||(uint32_t)q[19]!=32u)return 19;

@@ -326,12 +326,11 @@ int main(int argc, char **argv)
 		/* Quad state now explicitly emits CLAMP, so packet offsets vary with
 		 * the supported blend path. Assert the real blend equations are present
 		 * without tying this fixture to a qword offset. */
-		/* Sprite premult is one straight-alpha pass (29 qw). The old second
-		 * pass (21 qw, Cs+Cd) is only kept for alpha-tested meter fills. */
-		if (s_geometry.qw != 87u ||
-			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(2,1,0,1,0)) != 0u ||
-			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(0,2,2,1,128)) != 1u ||
-			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(0,1,0,1,0)) != 2u) {
+		/* Retail mode7 attenuates the destination, then adds source RGB. */
+		if (s_geometry.qw != 108u ||
+			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(2,1,0,1,0)) != 1u ||
+			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(0,2,2,1,128)) != 2u ||
+			gs_alpha_count(geo, 2u * s_geometry.qw - 4u, GS_ALPHA(0,1,0,1,0)) != 1u) {
 			fprintf(stderr,"alpha packet counts=%u,%u,%u geometry_qw=%u\n",
 				gs_alpha_count(geo,2u*s_geometry.qw-4u,GS_ALPHA(2,1,0,1,0)),
 				gs_alpha_count(geo,2u*s_geometry.qw-4u,GS_ALPHA(0,2,2,1,128)),
@@ -390,14 +389,14 @@ int main(int argc, char **argv)
 		uint32_t before_hashes = s_context.counters.hash_checks;
 		uint32_t before_parses = s_context.counters.parses;
 		uint32_t before_qw = s_geometry.qw;
-		uint8_t baseline[29 * 16];
+		uint8_t baseline[50 * 16];
 		hcu_bitmap_lease *strict_lease = &s_context.leases[1];
 		hcu_bitmap_resident_descriptor descriptor_before = s_resident_descriptors[0];
 		prepare_replay_reader(&reader, &req, s_context.expected_generation);
 		if (hcu_bitmap_dispatch_reader(&reader, &s_context) != HCU_BITMAP_DISPATCH_OK ||
 			s_context.counters.hits != 3 || s_context.counters.read_calls != before_reads ||
 			s_context.counters.hash_checks != before_hashes || s_context.counters.parses != before_parses ||
-			s_geometry.qw - before_qw != 29u) return 23;
+			s_geometry.qw - before_qw != 50u) return 23;
 		memcpy(baseline, s_geometry_memory + before_qw * 16u, sizeof(baseline));
 		/* Strict legacy API and resident hot path must emit the same command bytes. */
 		memset(strict_lease, 0, sizeof(*strict_lease));
@@ -408,7 +407,7 @@ int main(int argc, char **argv)
 			s_context.slot_stride, s_staging, sizeof(s_staging), &s_upload, &s_geometry,
 			s_context.texture_page_base_words, s_context.clut_base_words, 640, 448,
 			(hcu_bitmap_rect){0,0,640,448}, strict_lease) != HCU_BITMAP_DISPATCH_OK ||
-			s_geometry.qw - before_qw != 29u ||
+			s_geometry.qw - before_qw != 50u ||
 			memcmp(baseline, s_geometry_memory + before_qw * 16u, sizeof(baseline))) return 34;
 		strict_lease->kick_seq = 41u; s_context.lease_count = 2;
 		hcu_bitmap_dispatch_resident_reset(&s_context);
@@ -427,7 +426,7 @@ int main(int argc, char **argv)
 		if (hcu_bitmap_dispatch_reader(&reader, &s_context) != HCU_BITMAP_DISPATCH_OK ||
 			s_context.counters.hits != 4 || s_context.counters.read_calls != before_reads ||
 			s_context.counters.hash_checks != before_hashes || s_context.counters.parses != before_parses ||
-			s_geometry.qw - before_qw != 29u ||
+			s_geometry.qw - before_qw != 50u ||
 			memcmp(baseline, s_geometry_memory + before_qw * 16u, sizeof(baseline))) return 23;
 		{
 			halo_ps2_bitmap_request stale = req;
@@ -466,12 +465,12 @@ int main(int argc, char **argv)
 			before_qw = s_geometry.qw;
 			prepare_replay_reader(&reader, &view_req, s_context.expected_generation);
 			if (hcu_bitmap_dispatch_reader(&reader, &s_context) != HCU_BITMAP_DISPATCH_OK ||
-				s_context.counters.read_calls != reads || s_geometry.qw - before_qw != 29u) return 41;
+				s_context.counters.read_calls != reads || s_geometry.qw - before_qw != 50u) return 41;
 			memcpy(&left_scissor, s_geometry_memory + before_qw * 16u + 144u, sizeof(left_scissor));
 			view_req.view_index = 1; before_qw = s_geometry.qw;
 			prepare_replay_reader(&reader, &view_req, s_context.expected_generation);
 			if (hcu_bitmap_dispatch_reader(&reader, &s_context) != HCU_BITMAP_DISPATCH_OK ||
-				s_context.counters.read_calls != reads || s_geometry.qw - before_qw != 29u) return 42;
+				s_context.counters.read_calls != reads || s_geometry.qw - before_qw != 50u) return 42;
 			memcpy(&right_scissor, s_geometry_memory + before_qw * 16u + 144u, sizeof(right_scissor));
 			if (left_scissor != (((uint64_t)319u << 16) | ((uint64_t)223u << 48)) ||
 				right_scissor != (320u | ((uint64_t)639u << 16) | ((uint64_t)223u << 48))) return 43;

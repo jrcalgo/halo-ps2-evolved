@@ -26,6 +26,65 @@ class BitmapProfileError(ValueError):
     pass
 
 
+BITMAP_CONVERSION_VERSION = 3
+
+# The radar's authored alpha and RGB are independent shader inputs. The world
+# converter masks low colour bits before quantizing, which changes both the
+# sweep's attenuation and its blue contribution. These retail sprites fit an
+# exact 256-entry palette; retain their native pixels and only rescale alpha
+# to the GS's 0x80 convention.
+RADAR_BITMAP_IMAGES = {
+    r"ui\hud\bitmaps\hud_sweeper": {0},
+    r"ui\hud\bitmaps\hud_sweeper_mask": {0},
+    r"ui\hud\bitmaps\hud_sensor_blip": {0},
+    r"ui\hud\bitmaps\hud_sensor_blip_custom": {0},
+    r"ui\hud\bitmaps\combined\hud_unit_backgrounds": {6, 7},
+    r"ui\hud\bitmaps\combined\hud_weapon_backgrounds": {3, 4},
+}
+
+
+def _convert_radar_rgba(source_id, rgba, width, height):
+    """Exact native radar pixels as PSMT8, with alpha rounded once for GS."""
+    if width <= 0 or height <= 0 or len(rgba) != width * height * 4:
+        raise BitmapProfileError("radar RGBA extent disagrees with dimensions")
+    pixels = [tuple(rgba[i:i + 3]) + (texconv.ps2_alpha(rgba[i + 3]),)
+              for i in range(0, len(rgba), 4)]
+    palette = sorted(set(pixels))
+    if len(palette) > 256:
+        # TEXS currently admits indexed textures only. Do not silently apply a
+        # lossy world palette to an unsupported replacement radar.
+        raise BitmapProfileError("radar image exceeds the exact PSMT8 palette capacity")
+    lookup = {color: index for index, color in enumerate(palette)}
+    clut = bytearray(1024)
+    for index, color in enumerate(palette):
+        at = texconv.clut_swap(index) * 4
+        clut[at:at + 4] = bytes(color)
+    return texconv.Ps2Texture(source_id, width, height, texconv.PSMT8,
+        texconv.TF_BLEND, bytes(clut), 256,
+        [texconv._pad16(bytes(lookup[pixel] for pixel in pixels))],
+        texconv._average_rgba(rgba), len(palette), 0.0)
+
+
+def _convert_radar_texture(m, img, source_id, *, sweep_border=False):
+    width, height, rgba = bitmaps.decode_level(img, m.pixels(img), 0)
+    if sweep_border:
+        # Retail uses D3DTADDRESS_BORDER with 0x46000000 outside the 64px
+        # sweep. A padded PSMT8 image lets GS bilinear filtering interpolate
+        # that authored border as well as the edge texels. The dispatcher
+        # maps the original [0,1] UV interval onto the inset texel centres.
+        if (width, height) != (64, 64):
+            raise BitmapProfileError("retail sweep border requires a 64x64 source")
+        padded = bytearray(bytes((0, 0, 0, 70)) * (128 * 128))
+        for y in range(height):
+            start = ((32 + y) * 128 + 32) * 4
+            padded[start:start + width * 4] = rgba[y * width * 4:(y + 1) * width * 4]
+        width, height, rgba = 128, 128, bytes(padded)
+    texture = _convert_radar_rgba(source_id, rgba, width, height)
+    if sweep_border:
+        texture.flags |= texconv.TF_RADAR_SWEEP_PADDED
+    return texture
+
+
 OPTIONAL_FUELROD_REFLECTIONS = {
     r"vehicles\banshee\bitmaps\cubemap banshee",
     r"characters\grunt\bitmaps\reflection grunt diffuse",
@@ -71,6 +130,12 @@ METER_HUD_BITMAPS = {
     r"ui\hud\bitmaps\combined\hud_ammo_meters",
 }
 NATIVE_RESOLUTION_HUD_BITMAPS = {
+    # The retail pause screen's dialog, list backgrounds and button glyphs (tools/hcu_pause_menu.py).
+    r"ui\shell\bitmaps\pausebox2_left",
+    r"ui\shell\bitmaps\pausebox2_right",
+    r"ui\shell\bitmaps\menu_bkds",
+    r"ui\shell\bitmaps\b_butn_sm",
+    r"ui\shell\bitmaps\a_butn_sm",
     r"ui\hud\bitmaps\combined\hud_unit_meters",
     r"ui\hud\bitmaps\combined\hud_unit_backgrounds",
     r"ui\hud\bitmaps\hud_health_base",
@@ -307,7 +372,10 @@ def serialize_bitmap(sources: dict, owner: dict, schema: dict, *,
             native_hud = path in NATIVE_RESOLUTION_HUD_BITMAPS
             preserve_source_resolution = path in SOURCE_RESOLUTION_HUD_BITMAPS or native_hud
             is_meter = path in METER_HUD_BITMAPS and img.format_name == "a8y8"
-            texture = (_convert_scope_mask(m, img, datum) if is_scope_mask else
+            is_radar = img.index in RADAR_BITMAP_IMAGES.get(path, ())
+            texture = (_convert_radar_texture(m, img, datum,
+                           sweep_border=path == r"ui\hud\bitmaps\hud_sweeper") if is_radar else
+                       _convert_scope_mask(m, img, datum) if is_scope_mask else
                        texconv.convert_meter_texture(m, img, datum) if is_meter else
                        texconv.convert_texture(m, img, datum, texconv.CLASS_BLEND,
                            preserve_source_resolution=preserve_source_resolution))
