@@ -35,6 +35,17 @@ int main(int argc,char **argv)
 		if((uint32_t)m[12]!=255u || (uint32_t)(m[12]>>32)!=128u || (uint32_t)m[13]!=64u) return 34;
 		return 0;
 	}
+	if(argc>1 && strcmp(argv[1],"pane_place")==0){
+		/* A split pane's HUD is laid out in the pane's own pixels (retail: anchored to the pane's window, scaled by the
+		 * HUD's multiplayer scale in CE), so placing it only offsets it into the pane: no shrink by the pane fraction. */
+		hcu_bitmap_vertex_t out[4]; const hcu_bitmap_rect bottom={0,224,640,224}, quarter={320,224,320,224};
+		if(hcu_bitmap_quad_place(&state,&bottom,v,out)!=0) return 40;
+		if(out[0].x!=10.0f||out[0].y!=234.0f||out[2].x!=48.0f||out[2].y!=272.0f) return 41;
+		if(state.clip_x!=0||state.clip_y!=224||state.clip_w!=640||state.clip_h!=224) return 42;
+		if(hcu_bitmap_quad_place(&state,&quarter,v,out)!=0) return 43;
+		if(out[1].x!=370.0f||out[1].y!=232.0f) return 44;
+		return 0;
+	}
 	if(argc>1 && strcmp(argv[1],"add")==0) state.blend=HCU_BITMAP_BLEND_ADD;
 	if(argc>1 && strcmp(argv[1],"opaque")==0) state.blend=HCU_BITMAP_BLEND_OPAQUE;
 	if(argc>1 && strcmp(argv[1],"premultiplied")==0) state.blend=HCU_BITMAP_BLEND_PREMULTIPLIED;

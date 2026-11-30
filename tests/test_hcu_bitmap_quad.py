@@ -16,7 +16,7 @@ def test_real_chain_and_gs_tex_readers_validate_quad(tmp_path):
         str(ENGINE / "src/render/chain.c"), str(ENGINE / "src/world/tex.c"),
         "-lm", "-o", str(exe),
     ], check=True, capture_output=True, text=True)
-    for mode in ("valid", "marker", "overflow", "bad_uv", "add", "opaque", "multitexture", "premultiplied", "source_dest_alpha", "raw_add", "premultiplied_overflow", "meter_fill", "meter_empty", "meter_bad_ref"):
+    for mode in ("valid", "marker", "pane_place", "overflow", "bad_uv", "add", "opaque", "multitexture", "premultiplied", "source_dest_alpha", "raw_add", "premultiplied_overflow", "meter_fill", "meter_empty", "meter_bad_ref"):
         args = [str(exe)] if mode == "valid" else [str(exe), mode]
         subprocess.run(args, check=True, capture_output=True, text=True)
 

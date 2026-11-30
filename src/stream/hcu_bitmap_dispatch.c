@@ -1577,9 +1577,8 @@ have_raw:
 		 * whose corners lie outside the texture (negative UV) wraps to huge values and samples one clamped texel
 		 * everywhere: the whole pane was dimmed evenly, with no clear window and no enclosure ring. So the mask is drawn as
 		 * its own rectangle (UV in range) and the pane around it as constant-UV strips. Corners are in the HUD's
-		 * virtual frame, which place() scales back. */
-		float sx = (float)target.w / (float)screen_w, sy = (float)target.h / (float)screen_h;
-		float scale = sx < sy ? sx : sy;
+		 * pane's own pixels (the producer lays each view out in its pane: hcu_bitmap_quad.c pane_scale). */
+		float scale = 1.0f;
 		float mw = (float)image.width, mh = (float)image.height;
 		float pw = (float)target.w, ph = (float)target.h;
 		float rx0 = (pw - mw) * 0.5f, ry0 = (ph - mh) * 0.5f;
@@ -1640,10 +1639,8 @@ have_raw:
 			if (hcu_radar_sweep_emit(geometry_chain, &image, &state, vertices) != HCU_BITMAP_QUAD_OK)
 				goto rollback;
 		} else if (request->motion_marker == 3u || request->motion_marker == 5u) {
-			float sx = (float)target.w / (float)screen_w, sy = (float)target.h / (float)screen_h;
-			float scale = sx < sy ? sx : sy;
+			const float scale = 1.0f;   /* the disc is in pane pixels (hcu_bitmap_quad.c pane_scale) */
 			float cx, cy, rad;
-			if (scale > 1.0f) scale = 1.0f;
 			cx = request->motion_disc_x * scale + (float)target.x;
 			cy = request->motion_disc_y * scale + (float)target.y;
 			rad = request->motion_disc_radius * scale;

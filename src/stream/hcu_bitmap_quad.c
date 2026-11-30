@@ -70,12 +70,14 @@ int hcu_bitmap_view_resolve(const hcu_bitmap_view *views, uint32_t view_count,
 	return -1;
 }
 
-/* The uniform scale from the HUD's virtual frame to a pane: 1 for a full-screen rect, below 1 for a split pane. */
+/* The scale from the producer's layout to a pane. The CE producer lays every view's HUD out in that view's own camera
+ * (pane pixels, anchored to the pane's window as the retail Xbox does; hud_split_view_begin), so it is 1 for every
+ * pane. It was the pane fraction (0.5 for two to four players) while the producer drew the one-player HUD in a virtual
+ * frame, which halved the split HUD on top of CE's own split scales. */
 static float pane_scale(const hcu_bitmap_rect *r, uint16_t screen_w, uint16_t screen_h)
 {
-	float sx = (float)r->w / (float)screen_w, sy = (float)r->h / (float)screen_h;
-	float scale = sx < sy ? sx : sy;
-	return scale > 1.0f ? 1.0f : scale;
+	(void)r; (void)screen_w; (void)screen_h;
+	return 1.0f;
 }
 
 int hcu_bitmap_quad_place(hcu_bitmap_quad_state_t *s, const hcu_bitmap_rect *r,
@@ -88,10 +90,7 @@ int hcu_bitmap_quad_place(hcu_bitmap_quad_state_t *s, const hcu_bitmap_rect *r,
 	if (r->x > 4095 || r->y > 4095 || r->w > 4095 || r->h > 4095) return -1;
 	s->clip_x = (uint16_t)r->x; s->clip_y = (uint16_t)r->y;
 	s->clip_w = (uint16_t)r->w; s->clip_h = (uint16_t)r->h;
-	/* A split pane shows the single-player HUD layout shrunk to fit: the
-	 * producer lays the HUD out in a virtual frame of pane/scale pixels
-	 * (hud_split_view_begin), and the same uniform scale maps it back. A
-	 * full-screen rect has scale 1. */
+	/* CE vertices are relative to the view's viewport, in pane pixels (pane_scale). */
 	{
 		float scale = pane_scale(r, s->screen_w, s->screen_h);
 		for (i = 0; i < 4; i++) {
@@ -444,10 +443,7 @@ hcu_bitmap_quad_status hcu_bitmap_quad_emit_flash(chain_t *c,uint16_t screen_w,u
 	static const unsigned order[6]={0,1,2,0,2,3};
 	if(!c||!c->base||!r||type<=0||type>6||z>0xFFFFFFu||intensity>255u) return HCU_BITMAP_QUAD_INVALID;
 	memset(&s,0,sizeof(s)); s.screen_w=screen_w; s.screen_h=screen_h; s.z=z;
-	/* The flash covers the whole pane. hcu_bitmap_quad_place maps the HUD's virtual frame (pane / scale pixels) to the
-	 * pane, so the corners are given in that frame: pane / scale, which place scales back to the pane's own size. Plain
-	 * pane-sized corners were scaled a second time and filled only the pane's top-left corner (0.4955 of it in a 2P
-	 * pane, a quarter in 4P). A full-screen pane has scale 1. */
+	/* The flash covers the whole pane: corners in the producer's layout (pane / pane_scale, the pane itself). */
 	if(r->w<=0||r->h<=0||!screen_w||!screen_h) return HCU_BITMAP_QUAD_INVALID;
 	np=flash_build_passes(passes,type,argb,intensity,frame_base);
 	if(!np) return HCU_BITMAP_QUAD_OK; /* nothing to draw at this intensity */
