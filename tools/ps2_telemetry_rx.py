@@ -37,7 +37,7 @@ OWNER_NAMES = ("game_state", "object_pool", "actor_pool", "widget_pool", "dynami
                "render_chunks", "render_texture", "decoded_asset_residency", "gs_window", "gs_texture",
                "streaming", "scratch", "dma", "audio_requests")
 OWNER_FIELDS = ("used", "high", "failures", "resets")
-EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike"}
+EVENT_NAMES = {1: "boot", 2: "map", 3: "net", 4: "fault", 5: "shutdown", 6: "cost", 7: "spike", 8: "pad"}
 TYPE_NAMES = {1: "frame", 2: "owner", 3: "event", 4: "probe", 5: "counters", 6: "context", 7: "link", 8: "stream", 9: "sim", 10: "memory", 11: "hud",
               12: "objpass", 13: "mempress"}
 def _memory_names() -> dict[int, str]:
@@ -166,6 +166,10 @@ def record_object(kind: int, payload: tuple[int, ...]) -> dict:
             out["frame"] = a
             out["grew"] = SPIKE_PHASES.get(b >> 24, f"phase-{b >> 24}")
             out["excess_ms"] = (b & 0xFFFFFF) / 16.0
+        if code == 8:
+            out["pad"] = {1: "outage", 2: "recovered", 3: "removed"}.get(a >> 24, f"kind-{a >> 24}")
+            out["polls"] = a & 0xFFFFFF
+            out["pad_state"] = b
         return out
     if kind == 4:
         out = dict(zip(PROBE_FIELDS, payload))

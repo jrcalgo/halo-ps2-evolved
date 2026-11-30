@@ -1,6 +1,10 @@
 /* Strong parent hook overriding the standalone HCU diagnostic no-op. */
 #include "platform/pad.h"
 #include "halo_ps2_input.h"
+#if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
+#include "stream/hcu_telemetry.h"
+#include "stream/hcu_telemetry_wire.h"
+#endif
 
 #if defined(HALO_PS2_TELEMETRY) && HALO_PS2_TELEMETRY
 /* Player 1's fire, zoom and grenade buttons seen since the last read, for telemetry context (src/stream/hcu_main.c).
@@ -16,6 +20,22 @@ static int s_test_aim_held;
 int hcu_input_bridge_test_aim_held(void)
 {
 	return s_test_aim_held;
+}
+
+/* Every controller dropout the pad layer bridged (or reported as an unplug), as PAD events. */
+static void telemetry_pad_health(void)
+{
+	static pad_health seen;
+	pad_health now;
+	pad_get_health(&now);
+	if (now.outages != seen.outages)
+		hcu_telemetry_event(HCU_TW_EVENT_PAD, (uint32_t)HCU_TW_PAD_OUTAGE << 24, now.last_state);
+	if (now.recoveries != seen.recoveries)
+		hcu_telemetry_event(HCU_TW_EVENT_PAD, (uint32_t)HCU_TW_PAD_RECOVERED << 24 | (now.last_outage_polls & 0xFFFFFFu),
+			now.last_state);
+	if (now.removals != seen.removals)
+		hcu_telemetry_event(HCU_TW_EVENT_PAD, (uint32_t)HCU_TW_PAD_REMOVED << 24, now.last_state);
+	seen = now;
 }
 
 unsigned hcu_input_bridge_telemetry_latch(void)
@@ -38,6 +58,7 @@ void ps2_parent_pad_poll(void)
 		if (samples[0].analog[7] > 0x80u) s_telemetry_pad_latch |= 4u;
 	}
 	s_test_aim_held = samples[0].connected && (samples[0].buttons & 0x0100u) != 0;
+	telemetry_pad_health();
 #endif
 	for (player = 0; player < 4; ++player)
 		ps2_input_publish_dualshock((unsigned long)player,

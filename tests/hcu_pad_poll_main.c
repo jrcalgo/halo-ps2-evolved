@@ -286,16 +286,34 @@ static void test_disconnect_reconnect_has_no_stale_sample(void)
 		got_sample = pad_read_sample(0, 0, &sample);
 	assert(got_sample && sample.connected && (sample.buttons & PAD_CROSS));
 	assert(pad->main_calls == 2 && pad->press_calls == 1);
-	/* A later real disconnect releases both button and analog state immediately. */
-	pad->forced_state = PAD_STATE_DISCONN;
-	pad->forced_state_count = 1;
-	assert(!pad_read_sample(0, 0, &sample) && sample_is_zero(&sample));
-	assert(pad->read_calls == 1);
-	got_sample = 0;
-	for (i = 0; i < 8 && !got_sample; ++i)
-		got_sample = pad_read_sample(0, 0, &sample);
-	assert(got_sample && sample.connected);
-	assert(pad->main_calls == 3 && pad->press_calls == 2);
+	/* A one-poll dropout of a connected pad is not an unplug (console 2026-11-29: the game paused behind its
+	 * "controller unplugged" error): the last sample carries on, then neutral, still connected, while the mode setup
+	 * reruns; the pad then reads again. */
+	{
+		pad_health health;
+		pad->forced_state = PAD_STATE_DISCONN;
+		pad->forced_state_count = 1;
+		assert(pad_read_sample(0, 0, &sample) && sample.connected && (sample.buttons & PAD_CROSS));
+		assert(pad->read_calls == 1);
+		got_sample = 0;
+		for (i = 0; i < 8 && !got_sample; ++i)
+			got_sample = pad_read_sample(0, 0, &sample) && pad->read_calls == 2;
+		assert(got_sample && sample.connected);
+		assert(pad->main_calls == 3 && pad->press_calls == 2);
+		pad_get_health(&health);
+		assert(health.outages == 1 && health.recoveries == 1 && health.removals == 0);
+		/* A real unplug: neutral but connected through the grace, then reported removed with an empty sample. */
+		pad->forced_state = PAD_STATE_DISCONN;
+		pad->forced_state_count = 1000;
+		for (i = 0; i < 6; ++i) assert(pad_read_sample(0, 0, &sample) && sample.connected);
+		assert(sample.buttons == 0 && sample.lx == 0x80 && sample.ry == 0x80);
+		for (i = 0; i < 200; ++i)
+			if (!pad_read_sample(0, 0, &sample)) break;
+		assert(i < 200 && sample_is_zero(&sample));
+		assert(!pad_read_sample(0, 0, &sample) && sample_is_zero(&sample));
+		pad_get_health(&health);
+		assert(health.removals == 1);
+	}
 }
 
 int main(int argc, char **argv)

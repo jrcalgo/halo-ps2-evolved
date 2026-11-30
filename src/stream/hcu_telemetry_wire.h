@@ -288,8 +288,12 @@ enum {
     HCU_TW_EVENT_FAULT = 4,    /* a, b = fault-specific */
     HCU_TW_EVENT_SHUTDOWN = 5,
     HCU_TW_EVENT_COST = 6,     /* a = sender cycles for the last datagram, b = decimation */
-    HCU_TW_EVENT_SPIKE = 7     /* a = frame number, b = phase that grew most (HCU_TW_SPIKE_*) << 24 | excess ms x 16 */
+    HCU_TW_EVENT_SPIKE = 7,    /* a = frame number, b = phase that grew most (HCU_TW_SPIKE_*) << 24 | excess ms x 16 */
+    HCU_TW_EVENT_PAD = 8       /* a = kind (HCU_TW_PAD_*) << 24 | polls, b = libpad state at the last failed poll */
 };
+/* HCU_TW_EVENT_PAD kinds: a connected pad's read failed (bridged), it read again after `polls` failed polls, or the
+ * outage outlasted the grace and was reported to the game as an unplug (platform/pad.c PAD_GRACE_POLLS). */
+enum { HCU_TW_PAD_OUTAGE = 1, HCU_TW_PAD_RECOVERED = 2, HCU_TW_PAD_REMOVED = 3 };
 #define HCU_TW_EVENT_FIELDS 3u
 enum { HCU_TW_SPIKE_WORK = 1, HCU_TW_SPIKE_PRESENT = 2, HCU_TW_SPIKE_OUTSIDE = 3 };
 #define HCU_TW_SPIKE_CYCLES (294912u * 36u) /* frames longer than 36 ms are always sent */
